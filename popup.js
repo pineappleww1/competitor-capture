@@ -1,0 +1,162 @@
+import { changes, idsOf, locate, readState, startRecording } from "./db.js";
+import { RECORDER_KEY, readRecorder } from "./recording-state.js";
+import { decorate, element, errorText, getShortcut, setShortcut, showStatus, workspaceUrl } from "./ui.js";
+
+const $ = id => document.getElementById(id);
+const status = $("popup-status");
+const picker = $("select-form");
+const select = $("flow-select");
+let state;
+let busy = false;
+let currentTab;
+let activeAuto = false;
+let refreshTurn = 0;
+
+decorate();
+
+async function refresh() {
+  const turn = ++refreshTurn;
+  const [fresh, auto, [tab]] = await Promise.all([
+    readState(), readRecorder(), chrome.tabs.query({ active: true, currentWindow: true })
+  ]);
+  if (turn !== refreshTurn) return;
+  state = fresh;
+  currentTab = tab;
+  const { project, module, flow } = locate(state, state.recording);
+  $("popup-empty").hidden = state.projects.length > 0;
+  $("popup-ready").hidden = state.projects.length === 0;
+  $("capture").hidden = !flow;
+  $("popup-keys").hidden = !flow;
+  $("finish-flow").hidden = !flow;
+  $("finish-flow").disabled = !flow?.steps.length || busy;
+  $("capture").disabled = busy;
+  const matching = auto?.recording.sessionId === state.recording?.sessionId ? auto : null;
+  activeAuto = Boolean(flow && matching && currentTab?.id === matching.tabId);
+  $("auto-recorder").hidden = !flow;
+  $("auto-title").textContent = activeAuto ? "正在自动记录点击" : "自动记录点击";
+  $("toggle-auto").textContent = activeAuto ? "关闭" : "开启";
+  $("toggle-auto").setAttribute("aria-pressed", String(activeAuto));
+  $("toggle-auto").setAttribute("aria-label", activeAuto ? "关闭自动记录点击" : "开启自动记录点击");
+  $("toggle-auto").disabled = busy;
+  $("auto-help").textContent = activeAuto
+    ? matching.pending ? "正在等待点击后的页面状态…" : "点击后的截图会自动追加到当前流程。"
+    : matching ? "自动记录正在另一个标签页运行。" : "记录此标签页点击后的页面状态。";
+  $("switch-flow").hidden = !flow;
+  if (!flow) picker.hidden = false;
+
+  const target = $("current-recording");
+  target.replaceChildren();
+  if (flow) {
+    const meta = element("div", "capture-meta");
+    meta.append(element("span", "record-dot"), element("span", "", "录制中"), element("span", "capture-count", `${flow.steps.length} 个步骤`));
+    target.append(meta, element("h1", "", flow.name), element("div", "capture-path", `${project.name} / ${module.name}`));
+  } else {
+    target.append(element("h1", "", "选择录制流程"), element("p", "", "截图会自动追加到当前流程。"));
+  }
+
+  const previous = select.value;
+  select.replaceChildren();
+  for (const projectItem of state.projects) {
+    for (const moduleItem of projectItem.modules) {
+      for (const flowItem of moduleItem.flows.filter(item => !item.completedAt)) {
+        const option = element("option", "", `${projectItem.name} / ${moduleItem.name} / ${flowItem.name}`);
+        option.value = JSON.stringify(idsOf(projectItem, moduleItem, flowItem));
+        select.append(option);
+        if (option.value === previous || flowItem.id === flow?.id && !previous) option.selected = true;
+      }
+    }
+  }
+  $("activate-flow").disabled = !select.options.length || busy;
+  select.disabled = !select.options.length || busy;
+  if (!select.options.length) select.append(element("option", "", "暂无可录制流程"));
+}
+
+async function openWorkspace({ create = false, finish = false } = {}) {
+  const url = new URL(workspaceUrl(state?.recording, finish));
+  if (create) url.searchParams.set("create", "1");
+  try {
+    if (finish) {
+      const result = await chrome.runtime.sendMessage({ type: "prepare-finish", flowId: state.recording?.flowId });
+      if (result?.error) throw new Error(result.error);
+    }
+    await chrome.tabs.create({ url: url.href });
+    window.close();
+  } catch (error) {
+    showStatus(status, errorText(error), "error");
+  }
+}
+
+$("open-workspace").onclick = () => openWorkspace();
+$("create-first").onclick = $("new-from-popup").onclick = () => openWorkspace({ create: true });
+$("finish-flow").onclick = () => openWorkspace({ finish: true });
+$("switch-flow").onclick = () => {
+  picker.hidden = !picker.hidden;
+  if (!picker.hidden) select.focus();
+};
+picker.onsubmit = async event => {
+  event.preventDefault();
+  if (!$("activate-flow").disabled && select.value) {
+    try {
+      await startRecording(JSON.parse(select.value));
+      picker.hidden = true;
+      showStatus(status, "");
+      await refresh();
+    } catch (error) {
+      showStatus(status, errorText(error), "error");
+    }
+  }
+};
+
+$("capture").onclick = async () => {
+  if (busy) return;
+  busy = true;
+  $("capture").disabled = true;
+  $("finish-flow").disabled = true;
+  $("capture-label").textContent = "正在保存截图…";
+  showStatus(status, "");
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab) throw new Error("找不到当前网页，请切换到要调研的标签页。");
+    const result = await chrome.runtime.sendMessage({ type: "capture", tabId: tab.id, windowId: tab.windowId });
+    if (!result || result.error) throw new Error(result?.error || "截屏未完成，请重试。");
+    showStatus(status, `已保存第 ${result.count} 步 · ${result.flowName}`, "success");
+  } catch (error) {
+    showStatus(status, errorText(error), "error");
+  } finally {
+    busy = false;
+    $("capture-label").textContent = "手动截图";
+    await refresh().catch(error => showStatus(status, errorText(error), "error"));
+  }
+};
+
+$("toggle-auto").onclick = async () => {
+  if (!currentTab || busy) return;
+  const enable = !activeAuto;
+  busy = true;
+  $("toggle-auto").disabled = true;
+  $("capture").disabled = true;
+  $("finish-flow").disabled = true;
+  showStatus(status, enable ? "正在保存录制起点…" : "");
+  try {
+    const result = await chrome.runtime.sendMessage({
+      type: enable ? "start-auto" : "stop-auto",
+      tabId: currentTab.id,
+      windowId: currentTab.windowId
+    });
+    if (!result || result.error) throw new Error(result?.error || "切换未完成，请重试。");
+    showStatus(status, enable ? "起始状态已保存。关闭弹窗后，在目标网页继续点击。" : "已关闭自动记录，仍可手动截图。", "success");
+  } catch (error) {
+    showStatus(status, errorText(error), "error");
+  } finally {
+    busy = false;
+    await refresh().catch(error => showStatus(status, errorText(error), "error"));
+  }
+};
+
+const reload = () => refresh().catch(error => showStatus(status, errorText(error), "error"));
+changes.onmessage = reload;
+chrome.storage.onChanged.addListener((updates, area) => {
+  if (area === "session" && RECORDER_KEY in updates) void reload();
+});
+void getShortcut().then(shortcut => setShortcut($("popup-keys"), shortcut)).catch(() => {});
+void reload();

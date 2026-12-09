@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>竞品影档</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body class="popup">
+  <header class="popup-header">
+    <div class="brand"><img src="icons/48.png" alt="" width="31" height="31"><span>竞品影档</span></div>
+    <button class="icon-button" id="open-workspace" title="打开资料库" aria-label="打开资料库" type="button"><span data-icon="external"></span></button>
+  </header>
+
+  <main class="popup-main">
+    <section id="popup-empty" hidden>
+      <div class="starter-icon" data-icon="camera" data-size="23"></div>
+      <h1>开始一次竞品调研</h1>
+      <p>先建一条交互流程。每次截图会保存为一个步骤，并归入选定的项目和模块。</p>
+      <button type="button" class="button primary wide" id="create-first"><span data-icon="plus"></span>新建交互流程</button>
+    </section>
+    <section id="popup-ready" hidden>
+      <div id="current-recording" class="capture-target"></div>
+      <button type="button" class="button primary wide capture-button" id="capture" hidden><span data-icon="camera" data-size="20"></span><span id="capture-label">手动截图</span></button>
+      <div id="popup-keys" class="keys popup-keys" hidden></div>
+      <div class="auto-recorder" id="auto-recorder" hidden>
+        <div>
+          <strong id="auto-title">自动记录点击</strong>
+          <p id="auto-help">在当前标签页点击后自动截图。</p>
+        </div>
+        <button class="button" id="toggle-auto" type="button" aria-pressed="false">开启</button>
+      </div>
+      <div class="popup-actions">
+        <button type="button" class="button quiet" id="switch-flow">切换流程</button>
+        <button type="button" class="button" id="finish-flow" hidden><span data-icon="archive"></span>完成并归档</button>
+      </div>
+      <form class="switch-form" id="select-form" hidden>
+        <label for="flow-select">选择未归档的流程</label>
+        <select id="flow-select"></select>
+        <div class="popup-actions">
+          <button type="button" class="button quiet" id="new-from-popup">新建流程</button>
+          <button type="submit" class="button primary" id="activate-flow">开始录制</button>
+        </div>
+      </form>
+    </section>
+    <p class="status" id="popup-status" role="status" aria-live="polite" hidden></p>
+  </main>
+</body>
+</html>

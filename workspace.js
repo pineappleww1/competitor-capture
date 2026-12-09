@@ -1,0 +1,491 @@
+import {
+  changes, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
+} from "./db.js";
+import { RECORDER_KEY, cropBounds, readRecorder, regionStyle, stepKind } from "./recording-state.js";
+import { backupLibrary, downloadArchive, exportFlow, restoreLibrary, sequence, sourceUrl } from "./archive.js";
+import {
+  button, decorate, defaultSelection, dialogFocus, element, errorText, getShortcut, icon, setShortcut, showStatus, workspaceUrl
+} from "./ui.js";
+
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const status = $("workspace-status");
+const createDialog = $("create-dialog");
+const noteDialog = $("note-dialog");
+const imageDialog = $("image-dialog");
+const ACTIVE_TIP = "已选定流程。回到竞品网页，打开扩展开启自动记录，或使用快捷键补拍。";
+const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+const formatDate = value => dateFormat.format(new Date(value));
+
+let ids = {
+  projectId: params.get("projectId") ?? "",
+  moduleId: params.get("moduleId") ?? "",
+  flowId: params.get("flowId") ?? ""
+};
+let state;
+let stepId = "";
+const previewUrls = new Map();
+let autoRecording;
+let displayedStep;
+let activeEditor;
+let busy = false;
+let refreshRequest = 0;
+let initialized = false;
+
+decorate();
+
+for (const dismiss of document.querySelectorAll("[data-dismiss]")) {
+  dismiss.onclick = () => dismiss.closest("dialog").close();
+}
+for (const dialog of [createDialog, noteDialog]) {
+  dialog.addEventListener("cancel", event => {
+    if (dialog.querySelector("button[type=submit]").disabled) event.preventDefault();
+  });
+}
+
+function selectFlow(next) {
+  if (ids.flowId !== next.flowId) stepId = "";
+  ids = next;
+  history.replaceState(null, "", workspaceUrl(ids));
+  render();
+}
+
+function setBusy(next) {
+  busy = next;
+  $("backup-button").disabled = next;
+  $("import-button").disabled = next;
+  for (const control of $("flow-actions").querySelectorAll("button")) {
+    control.disabled = next || control.dataset.empty === "true";
+  }
+}
+
+async function run(work, progress) {
+  if (busy) return;
+  setBusy(true);
+  showStatus(status, progress || "");
+  try {
+    await work();
+  } catch (error) {
+    showStatus(status, errorText(error), "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+function renderTree() {
+  const tree = $("tree");
+  tree.replaceChildren();
+  if (!state.projects.length) {
+    tree.append(element("p", "tree-empty", "创建流程后，项目和模块会出现在这里。"));
+    return;
+  }
+  for (const project of state.projects) {
+    const group = element("section", "project-group");
+    const projectName = element("h3", "tree-project");
+    projectName.innerHTML = icon("folder", 17);
+    projectName.append(element("span", "", project.name));
+    group.append(projectName);
+
+    for (const module of project.modules) {
+      const moduleName = element("h4", "tree-module");
+      moduleName.innerHTML = icon("layers", 15);
+      moduleName.append(element("span", "", module.name));
+      group.append(moduleName);
+
+      const list = element("ul", "tree-flows");
+      for (const flow of module.flows) {
+        const row = element("li");
+        const control = button(flow.name, "flow", "tree-flow", () => {
+          showStatus(status, "");
+          selectFlow(idsOf(project, module, flow));
+          Array.from(tree.querySelectorAll('[aria-current="page"]'))[0]?.focus();
+        });
+        control.title = flow.name;
+        if (ids.flowId === flow.id) control.setAttribute("aria-current", "page");
+        if (state.recording?.flowId === flow.id) control.append(element("i", "record-dot", ""));
+        row.append(control);
+        list.append(row);
+      }
+      group.append(list);
+    }
+    tree.append(group);
+  }
+}
+
+function renderRecording() {
+  const summary = $("recording-summary");
+  const { project, module, flow } = locate(state, state.recording);
+  summary.hidden = !flow;
+  summary.replaceChildren();
+  if (!flow) return;
+  const control = button("", "record", "recording-link", () => selectFlow(idsOf(project, module, flow)));
+  const words = element("span", "recording-words");
+  words.append(element("span", "muted", "当前录制"), element("strong", "", flow.name));
+  control.append(words);
+  summary.append(control);
+}
+
+function renderFlow(project, module, flow) {
+  const inProgress = flow.id === state.recording?.flowId;
+  const auto = inProgress && autoRecording?.recording.sessionId === state.recording.sessionId;
+  $("breadcrumbs").replaceChildren(
+    element("span", "", project.name), element("span", "crumb-slash", "/"), element("span", "", module.name)
+  );
+  $("flow-name").textContent = flow.name;
+  const stateText = flow.completedAt ? "已归档" : auto ? "自动记录中" : inProgress ? "录制中" : "草稿";
+  const chip = element("span", `state-chip${inProgress ? " recording-chip" : ""}`, stateText);
+  if (inProgress) chip.prepend(element("i", "record-dot"));
+  $("flow-meta").replaceChildren(chip, element("span", "", `${flow.steps.length} 个步骤`));
+  if (flow.completedAt) $("flow-meta").append(element("span", "", formatDate(flow.completedAt)));
+
+  const scope = idsOf(project, module, flow);
+  const actions = $("flow-actions");
+  if (flow.completedAt) {
+    actions.replaceChildren(button("导出流程", "download", "button primary", () => archive(scope, false)));
+  } else {
+    const toggle = button(inProgress ? "暂停录制" : "开始录制", inProgress ? "pause" : "record", "button", () => run(async () => {
+      if (inProgress) {
+        await pauseRecording(scope);
+      } else {
+        await startRecording(scope);
+        showStatus(status, ACTIVE_TIP, "success");
+      }
+      await refresh();
+    }));
+    const complete = button("完成并归档", "archive", "button primary", () => archive(scope, true));
+    complete.dataset.empty = String(!flow.steps.length);
+    actions.replaceChildren(toggle, complete);
+  }
+  setBusy(busy);
+  $("empty-flow").hidden = !!flow.steps.length;
+  $("flow-review").hidden = !flow.steps.length;
+  $("empty-help").textContent = inProgress
+    ? "回到竞品页面，打开扩展开启自动记录，也可以随时手动截图。"
+    : "开始录制后，切回竞品网页截取当前状态。";
+  if (!flow.steps.length) clearPreview();
+  else renderReview(flow);
+}
+
+function jump(flow, index, focusClass) {
+  stepId = flow.steps[index].id;
+  renderReview(flow);
+  document.querySelector(focusClass)?.focus();
+}
+
+function renderReview(flow) {
+  const index = Math.max(0, flow.steps.findIndex(step => step.id === stepId));
+  const step = flow.steps[index];
+  stepId = step.id;
+  $("step-count").textContent = String(flow.steps.length);
+  const list = $("step-list");
+  list.replaceChildren();
+
+  flow.steps.forEach((item, position) => {
+    const row = element("li", "step-row");
+    const name = item.action || item.title;
+    const control = button("", null, "step-button", () => jump(flow, position, '[aria-current="step"]'));
+    control.title = name;
+    const summary = element("span", "step-summary");
+    summary.append(element("span", "step-title", name));
+    if (item.kind === "auto" && item.result) summary.append(element("span", "step-outcome", item.result));
+    control.append(element("span", "step-number", sequence(position)), summary);
+    if (position === index) control.setAttribute("aria-current", "step");
+    row.append(control);
+    list.append(row);
+  });
+  if (displayedStep?.key !== JSON.stringify([step.id, step.action, step.note, index, flow.steps.length])) {
+    showStep(flow, step, index);
+  }
+}
+
+function clearPreview() {
+  for (const url of previewUrls.values()) URL.revokeObjectURL(url);
+  previewUrls.clear();
+  displayedStep = null;
+}
+
+function showStep(flow, step, index) {
+  clearPreview();
+  const preview = { key: JSON.stringify([step.id, step.action, step.note, index, flow.steps.length]) };
+  displayedStep = preview;
+  const name = step.action || step.title;
+  const meta = element("div", "step-head");
+  const heading = element("div", "step-heading");
+  const title = element("h2", "", name);
+  const caption = element("p", "step-meta", `步骤 ${sequence(index)} · ${stepKind(step)} · ${formatDate(step.at)}`);
+  heading.append(title, caption);
+
+  const stepActions = element("div", "step-actions");
+  const annotate = button("编辑步骤", "edit", "button", () => {
+    activeEditor = { ids: { ...ids }, stepId: step.id };
+    $("action-name").value = step.action;
+    $("step-note").value = step.note;
+    showStatus($("note-status"), "");
+    dialogFocus(noteDialog, $("action-name"));
+  });
+  stepActions.append(annotate);
+
+  const previous = button("", "left", "icon-button step-prev", () => jump(flow, index - 1, ".step-prev:not(:disabled), .step-next:not(:disabled)"));
+  const next = button("", "right", "icon-button step-next", () => jump(flow, index + 1, ".step-next:not(:disabled)"));
+  previous.disabled = index === 0;
+  next.disabled = index === flow.steps.length - 1;
+  previous.setAttribute("aria-label", "上一步");
+  next.setAttribute("aria-label", "下一步");
+  stepActions.append(previous, next);
+  meta.append(heading, stepActions);
+
+  const previousStep = flow.steps[index - 1];
+  const images = element("div", "shot-images");
+  const compare = button("对照上一张", "compare", "button");
+  const region = regionStyle(step.focus);
+  const zoom = button("放大变化", "expand", "button");
+  zoom.disabled = true;
+  const imageTools = element("div", "shot-tools");
+  const statusLine = element("div", "shot-description");
+  if (step.result) statusLine.append(element("span", "outcome-label", "页面反馈"), element("span", "outcome-value", step.result));
+  if (previousStep) imageTools.append(compare);
+  if (region) imageTools.append(zoom);
+  statusLine.append(imageTools);
+  let comparison = false;
+  let currentImage;
+
+  function panel(item, label, marked) {
+    const container = element("div", "shot-panel");
+    if (label) container.append(element("p", "shot-label", label));
+    const figure = button("", null, "screenshot");
+    figure.disabled = true;
+    figure.setAttribute("aria-label", `查看${label || "当前状态"}原图`);
+    const frame = element("span", "shot-frame");
+    const img = element("img", "");
+    img.alt = item.action || item.title;
+    frame.append(img);
+    if (marked && region) {
+      const outline = element("span", "change-outline");
+      outline.style.cssText = region;
+      outline.setAttribute("aria-hidden", "true");
+      frame.append(outline);
+    }
+    const expand = element("span", "image-expand");
+    expand.innerHTML = icon("expand", 17);
+    figure.append(frame, expand);
+    figure.onclick = () => {
+      $("image-title").textContent = item.action || item.title;
+      imageDialog.classList.remove("focus-dialog");
+      const fullImage = element("img");
+      fullImage.src = img.src;
+      fullImage.alt = img.alt;
+      $("full-image-slot").replaceChildren(fullImage);
+      dialogFocus(imageDialog, imageDialog.querySelector("button"));
+    };
+    container.append(figure);
+
+    if (marked) {
+      currentImage = img;
+      zoom.disabled = true;
+    }
+    img.onload = () => {
+      figure.disabled = false;
+      if (marked && currentImage === img) zoom.disabled = false;
+    };
+    const failed = () => {
+      img.replaceWith(element("p", "status", "这一步的原图无法显示。"));
+    };
+    img.onerror = failed;
+    const cached = previewUrls.get(item.id);
+    if (cached) img.src = cached;
+    else void readImage(item.id).then(image => {
+      if (displayedStep !== preview || !img.isConnected) return;
+      if (!image) return failed();
+      const url = previewUrls.get(item.id) || URL.createObjectURL(image);
+      previewUrls.set(item.id, url);
+      img.src = url;
+    }).catch(failed);
+    return container;
+  }
+
+  function renderImages() {
+    images.classList.toggle("comparing", comparison);
+    const current = panel(step, step.kind === "auto" ? "点击后" : "当前状态", true);
+    images.replaceChildren(...(comparison
+      ? [panel(previousStep, "上一张已保存", false), current]
+      : [current]));
+  }
+
+  compare.setAttribute("aria-pressed", "false");
+  compare.onclick = () => {
+    comparison = !comparison;
+    compare.setAttribute("aria-pressed", String(comparison));
+    compare.querySelector("span").textContent = comparison ? "返回单张" : "对照上一张";
+    renderImages();
+  };
+  zoom.onclick = () => {
+    const bounds = cropBounds(step.focus, currentImage.naturalWidth, currentImage.naturalHeight);
+    const detail = element("canvas", "focus-detail");
+    detail.width = bounds.width;
+    detail.height = bounds.height;
+    detail.style.width = `min(100%, ${Math.max(320, detail.width * 1.5)}px)`;
+    detail.setAttribute("role", "img");
+    detail.setAttribute("aria-label", step.result || "变化区域放大截图");
+    detail.getContext("2d").drawImage(currentImage, bounds.left, bounds.top, detail.width, detail.height, 0, 0, detail.width, detail.height);
+    $("image-title").textContent = step.result || "变化区域";
+    $("full-image-slot").replaceChildren(detail);
+    imageDialog.classList.add("focus-dialog");
+    dialogFocus(imageDialog, imageDialog.querySelector("button"));
+  };
+
+  const foot = element("footer", "step-footer");
+  const note = element("p", step.note ? "step-note" : "step-note muted", step.note || "可补充这一步的操作和观察。");
+  foot.append(note);
+  const source = sourceUrl(step.url);
+  if (source) {
+    const link = element("a", "source-link");
+    link.href = source;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.innerHTML = icon("external", 15);
+    link.append(element("span", "", "来源网页"));
+    foot.append(link);
+  }
+
+  statusLine.hidden = !step.result && !imageTools.childElementCount;
+  $("step-view").replaceChildren(meta, statusLine, images, foot);
+  renderImages();
+}
+
+function render() {
+  if (!state) return;
+  renderTree();
+  renderRecording();
+  const { project, module, flow } = locate(state, ids);
+  $("empty-workspace").hidden = !!flow;
+  $("flow-view").hidden = !flow;
+  if (flow) {
+    if (flow.steps.length && status.textContent === ACTIVE_TIP) showStatus(status, "");
+    renderFlow(project, module, flow);
+  }
+  else clearPreview();
+}
+
+async function refresh() {
+  const request = ++refreshRequest;
+  const [fresh, recorder] = await Promise.all([readState(), readRecorder()]);
+  if (request !== refreshRequest) return;
+  state = fresh;
+  autoRecording = recorder;
+  if (!locate(state, ids).flow) ids = defaultSelection(state);
+  render();
+}
+
+function openCreate(fromEmpty = false) {
+  if (!state) return;
+  const { project, module } = locate(state, ids);
+  $("project-name").value = fromEmpty ? "" : project?.name ?? "";
+  $("module-name").value = fromEmpty ? "" : module?.name ?? "";
+  $("new-flow-name").value = "";
+  $("project-options").replaceChildren(...state.projects.map(item => {
+    const option = element("option");
+    option.value = item.name;
+    return option;
+  }));
+  updateModuleOptions();
+  showStatus($("create-status"), "");
+  dialogFocus(createDialog, $("project-name").value && $("module-name").value ? $("new-flow-name") : $("project-name"));
+}
+
+function updateModuleOptions() {
+  const modules = state?.projects.find(project => project.name === $("project-name").value.trim())?.modules ?? [];
+  $("module-options").replaceChildren(...modules.map(module => {
+    const option = element("option");
+    option.value = module.name;
+    return option;
+  }));
+}
+
+$("project-name").oninput = updateModuleOptions;
+$("start-setup").onclick = () => openCreate(true);
+$("new-flow").onclick = () => openCreate();
+
+function submit(form, statusNode, save) {
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const dialog = form.closest("dialog");
+    const controls = form.querySelectorAll("button");
+    controls.forEach(control => { control.disabled = true; });
+    showStatus(statusNode, "");
+    try {
+      await save(new FormData(form));
+      dialog.close();
+    } catch (error) {
+      showStatus(statusNode, errorText(error), "error");
+    } finally {
+      controls.forEach(control => { control.disabled = false; });
+    }
+  });
+}
+
+submit($("create-form"), $("create-status"), async data => {
+  ids = await createRecordingFlow(data.get("project"), data.get("module"), data.get("flow"));
+  stepId = "";
+  history.replaceState(null, "", workspaceUrl(ids));
+  await refresh();
+  showStatus(status, ACTIVE_TIP, "success");
+});
+
+submit($("note-form"), $("note-status"), async data => {
+  await editStep(activeEditor.ids, activeEditor.stepId, data.get("action"), data.get("note"));
+  await refresh();
+});
+
+imageDialog.addEventListener("close", () => $("full-image-slot").replaceChildren());
+
+function archive(scope, complete) {
+  return run(async () => {
+    if (complete) {
+      const response = await chrome.runtime.sendMessage({ type: "prepare-finish", flowId: scope.flowId });
+      if (response?.error) throw new Error(response.error);
+      await finishFlow(scope);
+    }
+    const fresh = await readState();
+    const { project, module, flow } = locate(fresh, scope);
+    if (!flow?.steps.length) throw new Error("此流程还没有截图。");
+    await refresh();
+    await downloadArchive(await exportFlow(project, module, flow));
+    showStatus(status, `流程已下载到浏览器的下载目录 · ${project.name} / ${module.name}`, "success");
+  }, "正在打包原图及离线回放页…");
+}
+
+$("backup-button").onclick = () => run(async () => {
+  await downloadArchive(await backupLibrary());
+  showStatus(status, "全量备份已下载，可以在其他浏览器配置中恢复。", "success");
+}, "正在备份资料库…");
+
+$("import-button").onclick = () => $("backup-file").click();
+$("backup-file").onchange = () => {
+  const [file] = $("backup-file").files;
+  $("backup-file").value = "";
+  if (!file) return;
+  void run(async () => {
+    const result = await restoreLibrary(file);
+    await refresh();
+    showStatus(status, `备份已恢复 · 读取 ${result.projects} 个项目，新增 ${result.added} 张截图。`, "success");
+  }, "正在校验和恢复备份…");
+};
+
+function refreshFromStorage() {
+  if (initialized) void refresh().catch(error => showStatus(status, errorText(error), "error"));
+}
+changes.onmessage = refreshFromStorage;
+chrome.storage.onChanged.addListener((updates, area) => {
+  if (area === "session" && RECORDER_KEY in updates) refreshFromStorage();
+});
+
+void getShortcut().then(shortcut => setShortcut($("empty-keys"), shortcut)).catch(() => {});
+
+async function init() {
+  await refresh();
+  initialized = true;
+  if (params.has("create") || params.has("finish")) history.replaceState(null, "", workspaceUrl(ids));
+  if (params.has("create")) openCreate(!locate(state, ids).flow);
+  if (params.has("finish") && params.get("flowId") === ids.flowId) await archive(ids, true);
+}
+void init().catch(error => showStatus(status, errorText(error), "error"));

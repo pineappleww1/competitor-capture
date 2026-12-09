@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>竞品影档</title>
+  <link rel="icon" href="icons/32.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="workspace.js"></script>
+</head>
+<body class="workbench">
+  <header class="topbar">
+    <div class="brand"><img src="icons/48.png" alt="" width="34" height="34"><span>竞品影档</span></div>
+    <div class="top-actions">
+      <div class="storage-label"><span></span>本机资料库</div>
+      <button class="button quiet" id="import-button" type="button"><span data-icon="upload"></span><span>恢复备份</span></button>
+      <button class="button" id="backup-button" type="button"><span data-icon="download"></span><span>备份资料库</span></button>
+      <input id="backup-file" type="file" accept=".zip,application/zip" hidden>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="项目目录">
+      <div class="sidebar-title"><h2>竞品项目</h2><button id="new-flow" class="icon-button" type="button" title="新建流程" aria-label="新建流程"><span data-icon="plus"></span></button></div>
+      <nav id="tree" class="project-tree" aria-label="项目与流程"></nav>
+      <div id="recording-summary" class="sidebar-status" hidden></div>
+    </aside>
+    <main class="workspace" id="workspace">
+      <p id="workspace-status" class="status" role="status" aria-live="polite" hidden></p>
+      <section id="empty-workspace" class="starter" hidden>
+        <div class="starter-content">
+          <div class="starter-icon" data-icon="camera" data-size="28"></div>
+          <h1>新建一条交互流程</h1>
+          <p>选定竞品项目和功能模块，把调研时遇到的页面、弹窗、提交结果依次截下来。</p>
+          <button class="button primary" id="start-setup" type="button"><span data-icon="plus"></span>新建流程</button>
+        </div>
+        <div class="starter-guide" aria-label="使用步骤">
+          <div><span class="guide-icon" data-icon="folder"></span><strong>选择归档位置</strong><span>竞品项目 / 功能模块 / 流程</span></div>
+          <div><span class="guide-icon" data-icon="camera"></span><strong>逐步截图</strong><span>从起始状态一直记录到操作结果</span></div>
+          <div><span class="guide-icon" data-icon="archive"></span><strong>完成并归档</strong><span>下载编号截图和离线回放页</span></div>
+        </div>
+      </section>
+      <section id="flow-view" hidden>
+        <div class="flow-header">
+          <div class="breadcrumbs" id="breadcrumbs"></div>
+          <div class="flow-head-row">
+            <div class="flow-heading"><h1 id="flow-name"></h1><div class="flow-meta" id="flow-meta"></div></div>
+            <div class="flow-actions" id="flow-actions"></div>
+          </div>
+        </div>
+        <div id="empty-flow" class="empty-flow" hidden>
+          <div class="empty-marker" data-icon="camera" data-size="24"></div>
+          <h2>等待第一张截图</h2>
+          <p id="empty-help"></p>
+          <div id="empty-keys" class="keys"></div>
+        </div>
+        <div class="review-layout" id="flow-review" hidden>
+          <aside class="step-rail" aria-label="交互步骤">
+            <h2>交互步骤 <span id="step-count"></span></h2>
+            <ol id="step-list"></ol>
+          </aside>
+          <article class="step-view" id="step-view" aria-label="当前步骤"></article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="create-dialog">
+    <form id="create-form">
+      <div class="dialog-head"><h2>新建交互流程</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
+      <p>选择已存在的项目和模块，或输入新名称。</p>
+      <label for="project-name">竞品项目</label>
+      <input id="project-name" name="project" maxlength="80" required list="project-options" placeholder="例如 飞书">
+      <datalist id="project-options"></datalist>
+      <label for="module-name">功能模块</label>
+      <input id="module-name" name="module" maxlength="80" required list="module-options" placeholder="例如 审批管理">
+      <datalist id="module-options"></datalist>
+      <label for="new-flow-name">交互流程</label>
+      <input id="new-flow-name" name="flow" maxlength="80" required placeholder="例如 新建审批并提交">
+      <p class="status" id="create-status" role="status" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-dismiss>取消</button><button class="button primary" type="submit">创建并开始录制</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="note-dialog">
+    <form id="note-form">
+      <div class="dialog-head"><h2>编辑步骤</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
+      <label for="action-name">操作或页面状态</label>
+      <input id="action-name" name="action" maxlength="120" placeholder="例如 点击保存，出现成功提示">
+      <label for="step-note">观察笔记</label>
+      <textarea id="step-note" name="note" maxlength="3000" rows="5" placeholder="记录值得分析的交互细节"></textarea>
+      <p class="status" id="note-status" role="status" hidden></p>
+      <div class="dialog-actions"><button class="button" type="button" data-dismiss>取消</button><button class="button primary" type="submit">保存步骤</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="image-dialog" id="image-dialog">
+    <div class="dialog-head"><h2 id="image-title">截图原图</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
+    <div id="full-image-slot"></div>
+  </dialog>
+</body>
+</html>

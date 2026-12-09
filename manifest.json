@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "竞品影档",
+  "description": "按竞品项目和功能模块，采集、串联和归档浏览器交互截图。",
+  "version": "1.1.0",
+  "minimum_chrome_version": "114",
+  "incognito": "not_allowed",
+  "permissions": [
+    "activeTab",
+    "unlimitedStorage",
+    "downloads",
+    "scripting",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "竞品影档",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "options_ui": {
+    "page": "workspace.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "capture-step": {
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "MacCtrl+Shift+S"
+      },
+      "description": "截图并追加到录制流程"
+    }
+  }
+}
