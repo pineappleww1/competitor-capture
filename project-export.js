@@ -23,7 +23,7 @@ const literal = value => String(value ?? "").replace(/\s+/g, " ").replace(/[&<>\
 
 function reviewHint(previous, step) {
   if (!previous) return "";
-  if (previous.image === step.image) {
+  if (step.image && previous.image === step.image) {
     if (step.action && previous.action === step.action && previous.url === step.url
       && previous.kind === step.kind && previous.result === step.result && previous.note === step.note) {
       return "相邻步骤的原图、操作和记录反馈相同，核对是否重复执行";
@@ -42,7 +42,7 @@ function flowOverview(flow) {
   lines.push(`首张：${flow.steps[0].ref}。最后观察：${flow.steps.at(-1).ref}。业务结果需结合截图核实。`, "");
   for (const step of flow.steps) {
     lines.push(`## ${step.ref}　${literal(step.action || step.title || "页面截图")}`, "",
-      `[查看截图](../../../${step.image})`, "",
+      step.image ? `[查看截图](../../../${step.image})` : "点得太快，这一步没截到图。", "",
       `上一步：${step.previous || "流程起点"}　页面反馈：${literal(step.result || "未记录")}`);
     if (step.note) lines.push("", `笔记：${literal(step.note)}`);
     if (step.review) lines.push("", `清洗复核：${step.review}`);
@@ -93,14 +93,17 @@ export async function exportProject(project) {
       flows.push(entry);
       for (const [i, step] of flow.steps.entries()) {
         const number = sequence(i);
-        const blob = await requireImage(step.id);
-        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
-        const hash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-        let image = images.get(hash);
-        if (!image) {
-          image = `${dir}/${number}.png`;
-          images.set(hash, image);
-          files.push({ path: image, data: blob });
+        let image = null;
+        if (step.imageStatus !== "missing") {
+          const blob = await requireImage(step.id);
+          const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
+          const hash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+          image = images.get(hash);
+          if (!image) {
+            image = `${dir}/${number}.png`;
+            images.set(hash, image);
+            files.push({ path: image, data: blob });
+          }
         }
         const previous = steps.at(-1);
         const record = { ...step, ref: `${moduleRef}-${flowRef}-S${number}`, previous: previous?.ref ?? null, image };

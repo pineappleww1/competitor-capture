@@ -440,6 +440,10 @@ function showStep(flow, step, index) {
   function panel(item, label, marked) {
     const container = element("div", "shot-panel");
     if (label) container.append(element("p", "shot-label", label));
+    if (item.imageStatus === "missing") {
+      container.append(element("p","status","点得太快，这一步没截到图。文字快照已保留。"));
+      return container;
+    }
     const figure = button("", null, "screenshot");
     figure.disabled = true;
     figure.setAttribute("aria-label", `查看${label || "当前状态"}原图`);

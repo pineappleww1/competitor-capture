@@ -55,10 +55,11 @@ const errorText = error => /[a-zA-Z]{3}/.test(error?.message ?? "")
   ? "截图失败，请回到原网页并重新打开插件授权，或使用快捷键手动补拍。"
   : error?.message || "截图失败，请重试。";
 
-async function screenshot(tab, expectedUrl = tab.url, reserveNext = false) {
+async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immediate = false) {
   // Leave one capture available for a dropdown immediately after recording starts.
   const oldest = reserveNext ? captureAttempts.at(-1) : captureAttempts.length === 2 ? captureAttempts[0] : null;
   const wait = oldest == null ? 0 : oldest + 1050 - performance.now();
+  if (immediate && wait > 0) return null;
   if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
   const current = await activeTab(tab.windowId);
   if (current?.id !== tab.id || current.url !== expectedUrl || current.status === "loading") return null;
@@ -178,6 +179,12 @@ function navigationStep(track, action) {
     before: track.lastView ?? { url: track.url, title: "", heading: "", layers: [] } };
 }
 
+// Session storage may reorder object keys. Object key order has no visual meaning.
+function snapshotKey(snapshot) {
+  return JSON.stringify(snapshot, (_key,value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key,value[key]])) : value);
+}
+
 async function receivePage(message, sender) {
   const recorder = await readRecorder();
   const tabId = sender.tab.id;
@@ -189,17 +196,38 @@ async function receivePage(message, sender) {
     return;
   }
 
-  if (message.type === "auto-click") {
+  const tab = await chrome.tabs.get(tabId);
+  async function interrupted(after, shot) {
     const pending = track.pending;
-    track.pending = { id: message.id, at: Date.now(), actions: [...(pending?.actions ?? []), message.action].slice(-4),
-      previousSnapshot:track.lastView?.snapshot, before: pending?.before ?? message.before };
+    const details = await describeState(pending, after, null, null, false);
+    await save(tab, recorder.recording, shot ?? {image:null,metadata:{url:after.url,title:after.title,at:new Date().toISOString()}},
+      {...details, eventId:pending.id, result:details.result.slice(0,145)+" · 未等稳定（后续操作打断）",
+        imageStatus:shot ? "captured" : "missing", snapshot:after.snapshot,heading:after.heading,section:sectionOf(after),kind:"auto"});
+    track.lastView=after;
+    track.pending=null;
+  }
+  if (message.type === "auto-interrupt") {
+    if (track.pending?.id !== message.id) return;
+    let shot = await screenshot(tab, message.after.url, false, true).catch(()=>null);
+    if (shot) {
+      const check=await chrome.tabs.sendMessage(tabId,{type:"interrupt-verify",token:recorder.token,id:message.id,
+        serial:message.serial,url:message.after.url,snapshot:message.after.snapshot},{documentId:sender.documentId}).catch(()=>null);
+      if (!check?.current) shot=null;
+    }
+    await interrupted(message.after,shot);
+    await writeRecorder(recorder);
+    return;
+  }
+  if (message.type === "auto-click") {
+    if (track.pending) await interrupted(message.before,null);
+    track.pending = { id: message.id, at: Date.now(), actions:[message.action],blank:message.blank,
+      previousSnapshot:track.lastView?.snapshot, before:message.before };
     await writeRecorder(recorder);
     return;
   }
 
   if (track.pending?.id !== message.id || message.after.url !== track.url) return;
   try {
-    const tab = await chrome.tabs.get(tabId);
     const shot = await screenshot(tab, track.url);
     if (!shot) return { retry: true };
     const check = await chrome.tabs.sendMessage(tabId, { type: "recorder-verify", token: recorder.token, id: message.id, menu: message.menu, capturedAt: shot.capturedAt },
@@ -209,7 +237,9 @@ async function receivePage(message, sender) {
     const last = locate(state, recorder.recording).flow?.steps.at(-1);
     const previous = last ? await readImage(last.id) : null;
     const details = await describeState(track.pending, message.after, previous, shot.image, message.timedOut);
-    await save(tab, recorder.recording, shot, { ...details, snapshot:message.after.snapshot, heading: message.after.heading,
+    const blankUnchanged = track.pending.blank && details.result === "相较上一张，未检测到明显画面变化"
+      && snapshotKey(track.pending.before.snapshot) === snapshotKey(message.after.snapshot);
+    await save(tab, recorder.recording, shot, { ...details, extraOnly:blankUnchanged, eventId:message.id, snapshot:message.after.snapshot, heading: message.after.heading,
       section: sectionOf(message.after), kind: "auto" });
     track.lastView = message.after;
     track.pending = null;
@@ -248,7 +278,7 @@ async function reopenPage(tabId) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return false;
   if (sender.tab && sender.frameId === 0 && PRODUCT_PAGE.test(sender.url ?? "")
-    && ["auto-click", "auto-settled"].includes(message?.type)) {
+    && ["auto-click", "auto-settled", "auto-interrupt"].includes(message?.type)) {
     void enqueue(() => receivePage(message, sender)).then(result => reply(result ?? {}), () => reply({}));
     return true;
   }

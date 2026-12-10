@@ -138,14 +138,14 @@ function offlinePage(project, module, flow) {
     const number = sequence(index);
     const source = sourceUrl(step.url);
     const name = escapeHtml(safeTitle(step));
-    const marked = regionStyle(step.focus);
-    const previous = index > 0 ? `<details><summary>对照上一张已保存状态</summary>
+    const marked = step.imageStatus !== "missing" && regionStyle(step.focus);
+    const previous = index > 0 && flow.steps[index-1].imageStatus !== "missing" ? `<details><summary>对照上一张已保存状态</summary>
       <a href="screenshots/${sequence(index - 1)}.png"><img src="screenshots/${sequence(index - 1)}.png" alt="上一张截图" loading="lazy"></a></details>` : "";
     return `<article id="step-${number}"><h2><span>${number}</span> ${name}</h2>
       <p class="meta">${stepKind(step)} · ${escapeHtml(format(step.at))}${source ? ` · <a href="${escapeHtml(source)}" target="_blank" rel="noopener noreferrer">打开来源网页</a>` : ""}</p>
       ${step.result ? `<p class="note"><strong>页面反馈</strong> · ${escapeHtml(step.result)}</p>` : ""}
       ${step.note ? `<p class="note">${escapeHtml(step.note)}</p>` : ""}
-      <a class="image-frame" href="screenshots/${number}.png"><img src="screenshots/${number}.png" alt="${name}" loading="${index === 0 ? "eager" : "lazy"}">${marked ? `<span class="focus" style="${marked}" aria-label="变化区域"></span>` : ""}</a>
+      ${step.imageStatus === "missing" ? "<p>点得太快，这一步没截到图。</p>" : `<a class="image-frame" href="screenshots/${number}.png"><img src="screenshots/${number}.png" alt="${name}" loading="${index === 0 ? "eager" : "lazy"}">${marked ? `<span class="focus" style="${marked}" aria-label="变化区域"></span>` : ""}</a>`}
       ${marked ? `<details><summary>放大变化区域</summary><a href="details/${number}.png"><img src="details/${number}.png" alt="变化区域放大截图" loading="lazy"></a></details>` : ""}
       ${previous}</article>`;
   }).join("");
@@ -190,6 +190,7 @@ export async function exportFlow(project, module, flow) {
   const folder = [project.name, module.name, flow.name].map(safePart).join("/");
   const files = [{ path: `${folder}/index.html`, data: offlinePage(project, module, flow) }];
   for (const [index, step] of flow.steps.entries()) {
+    if (step.imageStatus === "missing") continue;
     const image = await requireImage(step.id);
     const number = sequence(index);
     files.push({ path: `${folder}/screenshots/${number}.png`, data: image });
@@ -200,8 +201,8 @@ export async function exportFlow(project, module, flow) {
   files.push({
     path: `${folder}/flow.json`,
     data: JSON.stringify({ project: project.name, module: module.name, ...flow, steps: flow.steps.map((step, i) => ({
-      ...step, image: `screenshots/${sequence(i)}.png`,
-      ...(validRegion(step.focus) && { detail: `details/${sequence(i)}.png` })
+      ...step, image: step.imageStatus === "missing" ? null : `screenshots/${sequence(i)}.png`,
+      ...(step.imageStatus !== "missing" && validRegion(step.focus) && { detail: `details/${sequence(i)}.png` })
     })) }, null, 2)
   });
   return {
@@ -227,6 +228,7 @@ export async function backupLibrary() {
     data: JSON.stringify({ format: "competitor-capture-library", version: 1, exportedAt: date.toISOString(), projects })
   }];
   for (const step of allSteps(projects)) {
+    if (step.imageStatus === "missing") continue;
     files.push({ path: `images/${step.id}.png`, data: await requireImage(step.id) });
   }
   return { blob: await createZip(files), filename: `竞品影档/备份/竞品影档-${day}.zip` };
@@ -251,6 +253,8 @@ function checkLibrary(payload) {
       if (string(value.result, 180)) step.result = value.result;
       for (const key of ["heading", "section"]) if (string(value[key], 160)) step[key] = value[key];
       if (value.snapshot && typeof value.snapshot === "object" && encoder.encode(JSON.stringify(value.snapshot)).length <= 10240) step.snapshot = value.snapshot;
+      if (value.imageStatus === "missing") step.imageStatus = "missing";
+      if (Array.isArray(value.extraClicks)) step.extraClicks=value.extraClicks;
       if (value.changes && typeof value.changes === "object") step.changes = value.changes;
       const focus = validRegion(value.focus);
       if (focus) step.focus = focus;
@@ -285,6 +289,7 @@ export async function restoreLibrary(file) {
   const projects = checkLibrary(data);
   const images = new Map();
   for (const step of allSteps(projects)) {
+    if (step.imageStatus === "missing") continue;
     const png = await read(`images/${step.id}.png`, "image/png");
     const signature = new Uint8Array(await png.slice(0, 8).arrayBuffer());
     requireValid(signature.join(",") === "137,80,78,71,13,10,26,10");
@@ -300,7 +305,7 @@ export async function restoreLibrary(file) {
       for (const item of incoming) {
         if (key === "steps") {
           if (existingSteps.has(item.id)) continue;
-          store.add(images.get(item.id), item.id);
+          if (images.has(item.id)) store.add(images.get(item.id), item.id);
           target.push(item);
           existingSteps.add(item.id);
           added++;

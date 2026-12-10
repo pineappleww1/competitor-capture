@@ -205,13 +205,27 @@
     const trigger = original.closest(TRIGGER);
     const option = original.closest(OPTION);
     const control = option || trigger || original.closest(CONTROL);
-    const region = original.closest("main,nav,aside,header,footer");
-    const label = text(option) || pointer?.label || triggerLabel(trigger) || text(control ?? original) || text(original)
-      || (region?.matches("nav") ? "导航区" : "页面");
+    const atPoint = document.elementFromPoint(event.clientX, event.clientY) ?? original;
+    const date = original.closest('td[title],td[aria-label],[role=gridcell],.el-date-table td,.ant-picker-cell');
+    const field = original.closest('input,textarea,select,[role=combobox]') || trigger?.querySelector('input,select');
+    const region = original.closest('dialog,[role=dialog],main,nav,aside,header,footer');
+    const short = value => value && value.length <= 24 && value.split(/\s+/).length < 3 && !/\d{12,}/.test(value);
+    const fieldName = field && clean(globalThis.competitorSnapshot.fieldLabel(field));
+    const candidates = [text(option), pointer?.label, triggerLabel(trigger), text(control ?? original),
+      ...Array.from(atPoint.childNodes).filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>clean(n.textContent))];
+    let label = candidates.find(short);
+    let action;
+    if (date && /\d/.test(text(date))) {
+      const value = [date.title,date.getAttribute("aria-label"),text(date)].find(short);
+      if (value) action = "选择日期 " + value;
+    }
+    if (!action && field && short(fieldName)) label = fieldName + (trigger || field.tagName === "SELECT" ? "（下拉）" : "（输入框）");
+    if (!label) label = text(region?.querySelector("h1,h2,[role=heading]")) || (region?.matches("nav,aside") ? "导航区" : "页面");
+    action = clean(action || "点击 " + label, 30);
     const id = `${performance.timeOrigin}-${++serial}`;
     const before = pointer?.before ?? view();
     previousMenu = pending?.menu ? { id: pending.id, label: pending.menu, ended: pointer?.at ?? Date.now() } : null;
-    void tell({ type: "auto-click", id, action: `点击 ${label}`, before });
+    void tell({ type: "auto-click", id, action, blank: !control && !candidates.some(short), before });
     waitFor(id, false, before, Boolean(trigger && !option));
   }
 
@@ -231,6 +245,11 @@
         stopWaiting();
         token = null;
       }
+      if (message.type === "interrupt-verify") {
+        reply({current:pending?.id===message.id && serial===message.serial && location.href===message.url && !document.hidden &&
+          JSON.stringify(view().snapshot)===JSON.stringify(message.snapshot)});
+        return false;
+      }
       if (message.type === "recorder-verify") {
         const current = pending?.id === message.id;
         if (!current && message.menu && previousMenu?.id === message.id && previousMenu.label === message.menu
@@ -249,6 +268,7 @@
     if (!token || !event.isTrusted || event.button !== 0 || document.hidden) return;
     const node = event.composedPath().find(item => item instanceof Element);
     down = node ? { node, at: Date.now(), label: triggerLabel(node.closest(TRIGGER)), before: view() } : null;
+    if (pending && down) void tell({type:"auto-interrupt",id:pending.id,serial,after:down.before});
   }, { capture: true, passive: true });
   window.addEventListener("click", clicked, { capture: true, passive: true });
   window.addEventListener("pagehide", stopWaiting);

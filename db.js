@@ -222,8 +222,16 @@ export function saveCapture(recording, metadata, image) {
     if (!flow || flow.completedAt || state.recording?.sessionId !== recording.sessionId) {
       throw new Error("录制流程已切换，请在当前流程重新截图。");
     }
-    const step = { id: crypto.randomUUID(), action: "", ...metadata, note: "" };
-    images.add(image, step.id);
+    const { extraOnly, ...attributes } = metadata;
+    const last = flow.steps.at(-1);
+    if (attributes.eventId && (last?.eventId === attributes.eventId || last?.extraClicks?.at(-1)?.eventId === attributes.eventId))
+      return {count:flow.steps.length,flowName:flow.name};
+    if (extraOnly && last) {
+      (last.extraClicks ??= []).push({action:attributes.action,at:attributes.at,eventId:attributes.eventId,snapshot:attributes.snapshot});
+      return {count:flow.steps.length,flowName:flow.name};
+    }
+    const step = { id: crypto.randomUUID(), action: "", ...attributes, note: "" };
+    if (image) images.add(image, step.id);
     flow.steps.push(step);
     if (flow.autoName) flow.name = uniqueName(module.flows, inferNames(flow).flow, flow.id);
     const result = { count: flow.steps.length, flowName: flow.name };
