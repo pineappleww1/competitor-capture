@@ -1,3 +1,4 @@
+import { addAIImages, pageFiles } from "./page-analysis.js";
 import { createZip, requireImage, safePart, sequence } from "./archive.js";
 
 const analysisGuide = `# 从竞品截图生成原型规格
@@ -94,9 +95,9 @@ export async function exportProject(project) {
       flows.push(entry);
       for (const [i, step] of flow.steps.entries()) {
         const number = sequence(i);
-        let image = null;
+        let image = null, blob;
         if (step.imageStatus !== "missing") {
-          const blob = await requireImage(step.id);
+          blob = await requireImage(step.id);
           const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
           const hash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
           image = images.get(hash);
@@ -108,6 +109,7 @@ export async function exportProject(project) {
         }
         const previous = steps.at(-1);
         const record = { ...step, ref: `${moduleRef}-${flowRef}-S${number}`, previous: previous?.ref ?? null, image };
+        if (blob) await addAIImages(record,blob,files);
         record.review = reviewHint(previous, record);
         steps.push(record);
       }
@@ -118,7 +120,8 @@ export async function exportProject(project) {
     }
   }
   index.push("", `共 ${modules.length} 个模块、${stepCount} 个步骤、${images.size} 份不同的原图文件。`);
-  const manifest = { format: "competitor-capture-project", version: 1, exportedAt: new Date().toISOString(), project: { ...project, modules } };
+  const manifest = { format: "competitor-capture-project", version: 2, exportedAt: new Date().toISOString(), project: { ...project, modules } };
+  files.push(...pageFiles(manifest.project));
   files.push({ path: "project.json", data: JSON.stringify(manifest, null, 2) },
     { path: "项目索引.md", data: index.join("\n") }, { path: "闭环梳理.md", data: closure.join("\n") },
     { path: "AI分析指南.md", data: analysisGuide });
