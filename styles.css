@@ -162,14 +162,15 @@ img { display: block; }
 kbd { display: inline-block; min-width: 22px; padding: 2px 6px; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--body); background: var(--paper); font: 600 .85rem/1.25 system-ui, sans-serif; text-align: center; }
 
 .review-layout { display: grid; grid-template-columns: minmax(165px, 220px) minmax(0, 1fr); border: 1px solid var(--line); border-radius: 13px; background: var(--paper); }
-.step-rail { min-width: 0; padding: 19px 12px 14px; background: #f0f4ec; border-right: 1px solid var(--line); border-radius: 12px 0 0 12px; }
+/* The preview sets the shared row height. Extra steps scroll within that row. */
+.step-rail { display: grid; grid-template-rows: auto minmax(0, 1fr); contain: size; min-width: 0; padding: 19px 12px 14px; background: #f0f4ec; border-right: 1px solid var(--line); border-radius: 12px 0 0 12px; }
 .step-rail h2 { display: flex; align-items: center; gap: 7px; padding: 0 7px 13px; }
 .step-rail h2 span { color: var(--muted); font-size: .81rem; font-variant-numeric: tabular-nums; }
 #step-list {
   list-style: none;
   margin: -3px;
   padding: 3px;
-  max-height: min(62dvh, 720px);
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }
@@ -264,7 +265,7 @@ textarea { resize: vertical; }
   .top-actions .button svg { width: 14px; height: 14px; }
   .review-layout { grid-template-columns: minmax(0, 1fr); }
   #step-list { max-height: min(120px, 24dvh); }
-  .step-rail { border-radius: 12px 12px 0 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  .step-rail { display: block; contain: none; border-radius: 12px 12px 0 0; border-right: 0; border-bottom: 1px solid var(--line); }
   .step-view { padding: 13px; }
   .starter-guide { grid-template-columns: 1fr; gap: 9px; }
   .starter-guide > div, .starter-guide > div:first-child { grid-template-columns: 19px 1fr; padding: 0; border: 0; gap: 0 8px; }
