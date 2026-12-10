@@ -222,6 +222,7 @@ textarea { resize: vertical; }
 .image-dialog img { max-width: 100%; height: auto; object-fit: contain; margin: 12px auto 0; }
 
 .popup { width: min(396px, 100vw); min-width: 295px; background: var(--canvas); }
+#mask-contacts { width: auto; }
 .popup-header { display: flex; align-items: center; justify-content: space-between; padding: 13px 16px; background: var(--paper); border-bottom: 1px solid var(--line); }
 .popup-header .brand { font-size: 1.03rem; }
 .popup-header .icon-button { width: 31px; min-height: 31px; }

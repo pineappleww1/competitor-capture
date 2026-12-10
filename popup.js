@@ -21,7 +21,7 @@ async function refresh() {
   const turn = ++refreshTurn;
   const [fresh, auto, [tab], crossPage, settings] = await Promise.all([
     readState(), readRecorder(), chrome.tabs.query({ active: true, currentWindow: true }), chrome.permissions.contains({ origins: ["<all_urls>"] }),
-    chrome.storage.local.get({ captureMinimumWait: 0 })
+    chrome.storage.local.get({ captureMinimumWait: 0, maskContacts:true })
   ]);
   if (turn !== refreshTurn) return;
   state = fresh;
@@ -40,6 +40,7 @@ async function refresh() {
   $("cross-page").hidden = !flow || crossPage;
   $("auto-recorder").hidden = !flow;
   $("capture-wait").hidden = !flow;
+  $("mask-contacts").checked = settings.maskContacts;
   $("capture-wait-select").value = String(settings.captureMinimumWait);
   $("auto-title").textContent = activeAuto ? "正在自动记录点击" : "自动记录点击";
   $("toggle-auto").textContent = activeAuto ? "关闭" : "开启";
@@ -179,6 +180,8 @@ $("capture").onclick = async () => {
     await refresh().catch(error => showStatus(status, errorText(error), "error"));
   }
 };
+
+$("mask-contacts").onchange = event => chrome.storage.local.set({maskContacts:event.target.checked}).catch(error=>showStatus(status,errorText(error),"error"));
 
 $("capture-wait-select").onchange = async event => {
   try {

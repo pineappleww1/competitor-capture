@@ -28,6 +28,7 @@
   const SETTLE_MS = 750;
   const MAX_UNSTABLE_MS = 18000;
   const normalizeWait = value => [3000, 6000].includes(value) ? value : 0;
+  let maskContacts = true;
   let minimumWait = 0;
   let token;
   let pending;
@@ -37,7 +38,7 @@
   let down;
   let previousMenu;
 
-  const clean = (value, limit = 82) => (value ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
+  const clean = (value, limit = 82) => globalThis.competitorSnapshot.scrub((value ?? "").replace(/\s+/g, " ").trim(), maskContacts).slice(0, limit);
   function text(node, fallback = "") {
     if (!node) return fallback;
     const labelledBy = node.getAttribute("aria-labelledby")?.split(/\s+/)
@@ -81,7 +82,7 @@
       || text(root);
   }
 
-  function view() {
+  function view(withSnapshot = true) {
     const layers = [];
     for (const [kind, selector] of LAYERS) {
       for (const node of document.querySelectorAll(selector)) {
@@ -102,7 +103,7 @@
     const h1 = [...document.querySelectorAll("h1,[role=heading][aria-level='1']")].find(box);
     const busy = Array.from(document.querySelectorAll(LOADING)).some(node => box(node))
       || Array.prototype.some.call(document.images, img => !img.complete && box(img));
-    return { url: location.href, title: clean(document.title, 160), heading: text(h1), busy, layers };
+    return { url: location.href, title: clean(document.title, 160), heading: text(h1), busy, layers, ...(withSnapshot && {snapshot:globalThis.competitorSnapshot.capture(maskContacts)}) };
   }
 
   const tell = message => chrome.runtime.sendMessage({ ...message, token }).catch(() => {});
@@ -152,7 +153,7 @@
 
   function sample() {
     if (!pending || pending.sending || document.hidden) return;
-    const status = readiness(view());
+    const status = readiness(view(false));
     if (!status.ready && !status.timedOut) {
       timer = setTimeout(sample, POLL_MS);
       return;
@@ -212,6 +213,7 @@
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return false;
     if (message?.type === "recorder-arm") {
+      maskContacts = message.maskContacts !== false;
       minimumWait = normalizeWait(message.minimumWait);
       if (token !== message.token) {
         stopWaiting();
@@ -231,7 +233,7 @@
           reply({ current: true, settled: true, url: location.href });
           return false;
         }
-        const status = current && !document.hidden && readiness(view());
+        const status = current && !document.hidden && readiness(view(false));
         reply({ current, settled: Boolean((status?.ready || status?.timedOut) && (!message.menu || status.menu === message.menu)), url: location.href });
       }
     }
@@ -246,6 +248,7 @@
   window.addEventListener("click", clicked, { capture: true, passive: true });
   window.addEventListener("pagehide", stopWaiting);
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.maskContacts) maskContacts = changes.maskContacts.newValue !== false;
     if (area === "local" && changes.captureMinimumWait) minimumWait = normalizeWait(changes.captureMinimumWait.newValue);
   });
   document.addEventListener("visibilitychange", () => {

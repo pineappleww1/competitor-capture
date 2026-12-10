@@ -91,9 +91,19 @@ async function capture(tabId, windowId) {
     const state = await readState();
     if (!locate(state, state.recording).flow) throw new Error("请在扩展弹窗选择流程并开始录制。");
     if (!PRODUCT_PAGE.test(tab.url ?? "")) throw new Error("请在要调研的网页中截图。");
+    const {maskContacts} = await chrome.storage.local.get({maskContacts:true});
+    let snapshot;
+    try {
+      const [injection] = await chrome.scripting.executeScript({target:{tabId:tab.id},files:["snapshot.js"]});
+      const [view] = await chrome.scripting.executeScript({target:{tabId:tab.id,documentIds:[injection.documentId]},
+        func:mask=>globalThis.competitorSnapshot.capture(mask),args:[maskContacts]});
+      snapshot=view.result;
+    } catch {
+      // Some pages permit visible capture but disallow script injection.
+    }
     const shot = await screenshot(tab);
     if (!shot) throw new Error("网页正在切换，请在页面打开后补拍。");
-    return await save(tab, state.recording, shot, { kind: "manual" });
+    return await save(tab, state.recording, shot, { kind: "manual", snapshot });
   } catch (error) {
     const message = errorText(error);
     void notify(tab?.id ?? tabId, "!", `竞品影档 · ${message}`, "#9b3d30");
@@ -120,10 +130,10 @@ async function stopRecorder(recorder) {
 
 async function armRecorder(recorder, tabId) {
   const track = recorder.tracks[tabId];
-  const [injection] = await chrome.scripting.executeScript({ target: { tabId }, files: ["recorder.js"] });
+  const [injection] = await chrome.scripting.executeScript({ target: { tabId }, files: ["snapshot.js", "recorder.js"] });
   track.documentId = injection.documentId;
-  const { captureMinimumWait } = await chrome.storage.local.get({ captureMinimumWait: 0 });
-  const reply = await chrome.tabs.sendMessage(tabId, { type: "recorder-arm", minimumWait: captureMinimumWait, token: recorder.token, pendingId: track.pending?.id },
+  const { captureMinimumWait, maskContacts } = await chrome.storage.local.get({ captureMinimumWait: 0, maskContacts:true });
+  const reply = await chrome.tabs.sendMessage(tabId, { type: "recorder-arm", minimumWait: captureMinimumWait, maskContacts, token: recorder.token, pendingId: track.pending?.id },
     { documentId: injection.documentId });
   if (!reply?.armed) throw new Error("无法连接当前网页，请刷新页面后重试。");
   return reply.view;
@@ -151,7 +161,7 @@ async function startRecorder(message) {
     const first = await screenshot(tab, tab.url, true);
     if (!first) throw new Error("页面仍在加载，请打开页面后重试。");
     track.lastView = view;
-    await save(tab, state.recording, first, { kind: "baseline", heading: view.heading,
+    await save(tab, state.recording, first, { kind: "baseline", snapshot:view.snapshot, heading: view.heading,
       section: sectionOf(view), action: "自动录制起点", result: "开始记录时的页面状态" });
     await writeRecorder(recorder);
     return { auto: true };
@@ -199,7 +209,7 @@ async function receivePage(message, sender) {
     const last = locate(state, recorder.recording).flow?.steps.at(-1);
     const previous = last ? await readImage(last.id) : null;
     const details = await describeState(track.pending, message.after, previous, shot.image, message.timedOut);
-    await save(tab, recorder.recording, shot, { ...details, heading: message.after.heading,
+    await save(tab, recorder.recording, shot, { ...details, snapshot:message.after.snapshot, heading: message.after.heading,
       section: sectionOf(message.after), kind: "auto" });
     track.lastView = message.after;
     track.pending = null;
