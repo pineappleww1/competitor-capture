@@ -264,6 +264,7 @@ function checkLibrary(payload) {
     const clean = { id: value.id, name: value.name };
     if (key === "flows") {
       requireValid(value.completedAt === null || timestamp(value.completedAt));
+      if (string(value.goal,300)) clean.goal=value.goal;
       clean.completedAt = value.completedAt;
       if (value.autoModule === true) clean.autoModule = true;
       if (value.autoName === true) clean.autoName = true;

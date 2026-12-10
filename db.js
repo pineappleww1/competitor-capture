@@ -160,7 +160,7 @@ function inferNames(flow) {
     ? `${start.slice(0, 34)} → ${end.slice(0, 34)}` : start.slice(0, 80) };
 }
 
-export function createRecordingFlow(projectName, moduleName = "", flowName = "") {
+export function createRecordingFlow(projectName, moduleName = "", flowName = "", goal = "") {
   const names = [projectName, moduleName, flowName].map(name => (name ?? "").trim());
   if (!names[0] || names.some(name => name.length > 80)) throw new Error("请填写项目名称，各级名称最多 80 字。");
   return changeState(state => {
@@ -168,11 +168,19 @@ export function createRecordingFlow(projectName, moduleName = "", flowName = "")
     const module = ensure(project.modules, names[1] || "待识别模块", { flows: [] });
     if (names[2] && module.flows.some(flow => flow.name === names[2])) throw new Error("此模块已存在同名流程。");
     const flow = { id: crypto.randomUUID(), name: names[2] || uniqueName(module.flows, "待录制流程"),
-      autoModule: !names[1], autoName: !names[2], steps: [], completedAt: null };
+      goal:goal.trim().slice(0,300), autoModule: !names[1], autoName: !names[2], steps: [], completedAt: null };
     module.flows.push(flow);
     const ids = idsOf(project, module, flow);
     state.recording = { ...ids, sessionId: crypto.randomUUID() };
     return ids;
+  });
+}
+
+export function updateFlowGoal(ids, goal) {
+  return changeState(state => {
+    const {flow}=locate(state, ids);
+    if (!flow) throw new Error("找不到该流程。");
+    flow.goal=goal.trim().slice(0,300);
   });
 }
 

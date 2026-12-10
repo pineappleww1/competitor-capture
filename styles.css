@@ -328,3 +328,8 @@ textarea { resize: vertical; }
 .flow-options li:hover, .flow-options [aria-selected="true"] { background: var(--mint); }
 #custom-names { margin: 16px 0; }
 #custom-names summary { cursor: pointer; color: var(--muted); }
+
+#flow-goal { margin: 0 0 12px; color: var(--muted); }
+#flow-goal summary { cursor: pointer; }
+#goal-form { display: flex; gap: 8px; margin-top: 6px; }
+#goal-form button { flex-shrink: 0; }

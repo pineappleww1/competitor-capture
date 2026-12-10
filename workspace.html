@@ -48,6 +48,9 @@
             <div class="flow-actions" id="flow-actions"></div>
           </div>
         </div>
+        <details id="flow-goal"><summary>想验证什么</summary>
+          <form id="goal-form"><input id="goal-value" aria-label="想验证什么" maxlength="300"><button class="button" type="submit">保存目标</button></form>
+        </details>
         <div id="empty-flow" class="empty-flow" hidden>
           <div class="empty-marker" data-icon="camera" data-size="24"></div>
           <h2>等待第一张截图</h2>
@@ -89,6 +92,8 @@
       <input id="module-name" name="module" maxlength="80" role="combobox" autocomplete="off"
         aria-autocomplete="list" aria-controls="module-options" aria-expanded="false" placeholder="输入新模块名称，或选择已有模块">
       <ul id="module-options" class="flow-options" role="listbox" aria-label="当前项目的功能模块" hidden></ul>
+      <label for="new-goal">想验证什么（选填）</label>
+      <textarea id="new-goal" name="goal" rows="2" maxlength="300" placeholder="例如：商机赢单前要填哪些字段？订单缺少产品时怎样补录？"></textarea>
       <details id="custom-names"><summary>手动指定流程名称</summary>
       <label for="new-flow-name">交互流程</label>
       <input id="new-flow-name" name="flow" maxlength="80" placeholder="例如 新建审批并提交">

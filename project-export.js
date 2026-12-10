@@ -38,6 +38,7 @@ function reviewHint(previous, step) {
 
 function flowOverview(flow) {
   const lines = [`# ${literal(flow.name)}`, "", `录制状态：${flow.completedAt ? "已归档" : "草稿"} · ${flow.steps.length} 个步骤`, ""];
+  if (flow.goal) lines.push("想验证什么：" + literal(flow.goal), "");
   if (!flow.steps.length) return lines.concat("尚未记录截图。").join("\n");
   lines.push(`首张：${flow.steps[0].ref}。最后观察：${flow.steps.at(-1).ref}。业务结果需结合截图核实。`, "");
   for (const step of flow.steps) {

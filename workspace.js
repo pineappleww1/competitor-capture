@@ -1,7 +1,7 @@
 import { exportProject } from "./project-export.js";
 import { setupFlowFields } from "./flow-fields.js";
 import {
-  addDirectoryItem, changes, changeStepPosition, directoryContents, removeDirectoryItem, insertStep, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
+  addDirectoryItem, changes, changeStepPosition, directoryContents, removeDirectoryItem, insertStep, updateFlowGoal, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
 } from "./db.js";
 import { RECORDER_KEY, cropBounds, readRecorder, regionStyle, stepKind } from "./recording-state.js";
 import { backupLibrary, downloadArchive, exportFlow, restoreLibrary, sequence, sourceUrl } from "./archive.js";
@@ -275,6 +275,11 @@ function chooseScreenshot(scope, flow) {
 }
 
 function renderFlow(project, module, flow) {
+  const goal = $("goal-value");
+  if (goal.dataset.flow !== flow.id || goal.value === goal.defaultValue) {
+    goal.defaultValue = goal.value = flow.goal ?? "";
+    goal.dataset.flow = flow.id;
+  }
   const inProgress = flow.id === state.recording?.flowId;
   const auto = inProgress && autoRecording?.recording.sessionId === state.recording.sessionId;
   $("breadcrumbs").replaceChildren(
@@ -629,7 +634,7 @@ submit($("directory-form"), $("directory-status"), async data => {
 });
 
 submit($("create-form"), $("create-status"), async data => {
-  ids = await createRecordingFlow(data.get("project"), data.get("module"), data.get("flow"));
+  ids = await createRecordingFlow(data.get("project"), data.get("module"), data.get("flow"), data.get("goal"));
   revealDirectory(ids);
   stepId = "";
   history.replaceState(null, "", workspaceUrl(ids));
@@ -675,6 +680,17 @@ function completeArchive(scope) {
     showStatus(status, "流程已保存到本机资料库。", "success");
   }, "正在归档…");
 }
+
+$("goal-form").onsubmit = event => {
+  event.preventDefault();
+  const scope={...ids}, value=$("goal-value").value;
+  void run(async()=>{
+    await updateFlowGoal(scope,value);
+    if ($("goal-value").dataset.flow === scope.flowId) $("goal-value").defaultValue = value;
+    await refresh();
+    showStatus(status,"验证目标已保存。","success");
+  });
+};
 
 function exportArchive(scope) {
   return run(async () => {

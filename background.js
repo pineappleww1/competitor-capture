@@ -294,7 +294,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       const tab = await activeTab(message.windowId);
       if (tab?.id !== message.tabId || !origin(tab?.url)) throw new Error("请在要调研的网页中新建流程。");
       if (Object.values(recorder?.tracks ?? {}).some(track => track.pending)) throw new Error("上一步截图正在保存，请稍后再新建流程。");
-      const ids = await createRecordingFlow(message.project, message.module, message.flow);
+      const ids = await createRecordingFlow(message.project, message.module, message.flow, message.goal);
       try {
         await startRecorder({ ...message, flowId: ids.flowId });
       } catch (error) {
