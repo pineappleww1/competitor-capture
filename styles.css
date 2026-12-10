@@ -94,11 +94,19 @@ img { display: block; }
 .project-tree { flex: 1; min-width: 0; }
 .tree-empty { padding: 12px 10px; color: var(--muted); font-size: .89rem; max-width: 170px; }
 .project-group { padding: 13px 0; border-top: 1px solid var(--line); }
-.tree-project, .tree-module { display: flex; align-items: center; gap: 9px; min-width: 0; overflow-wrap: anywhere; }
-.tree-project { font-size: .98rem; font-weight: 750; padding: 1px 9px 2px; }
-.tree-project svg { color: var(--green); }
-.tree-module { font-size: .87rem; font-weight: 560; color: var(--muted); padding: 12px 9px 5px 20px; }
-.tree-flows { list-style: none; margin: 0; padding: 0 0 0 20px; }
+.tree-project, .tree-module { min-width: 0; }
+.tree-project { font-size: .98rem; font-weight: 750; }
+.tree-module { font-size: .87rem; font-weight: 560; color: var(--muted); }
+.tree-toggle { width: 100%; min-height: 32px; display: flex; align-items: center; gap: 6px; padding: 4px 2px; text-align: left; border: 0; border-radius: 5px; background: transparent; }
+.tree-toggle:hover:enabled { background: #e4ebe1; }
+.tree-toggle > span { min-width: 0; overflow-wrap: anywhere; }
+.tree-toggle svg { flex: none; }
+.tree-toggle > svg:first-child { width: 12px; height: 12px; color: var(--muted); }
+.tree-toggle[aria-expanded="true"] > svg:first-child { transform: rotate(90deg); }
+.tree-toggle:disabled { color: inherit; cursor: default; }
+.tree-toggle:disabled > svg:first-child { visibility: hidden; }
+.tree-modules { margin-inline-start: 12px; }
+.tree-flows { list-style: none; margin: 0 0 0 8px; padding: 0 0 0 10px; border-inline-start: 1px solid var(--line); }
 .tree-flow { min-width: 0; width: 100%; display: flex; align-items: center; gap: 7px; border: 1px solid transparent; border-radius: 6px; background: none; padding: 7px 9px; text-align: left; font-size: .91rem; }
 .tree-flow > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-flow svg { width: 15px; height: 15px; }
@@ -107,7 +115,6 @@ img { display: block; }
 .directory-row { display: flex; align-items: center; gap: 2px; padding-right: 2px; }
 .directory-row > :first-child { min-width: 0; flex: 1; }
 .module-row { margin-top: 8px; }
-.module-row .tree-module { padding-block: 4px; }
 .tree-more { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border: 0; border-radius: 5px; background: transparent; color: var(--muted); }
 .tree-more:hover, .tree-more[aria-expanded="true"] { background: var(--paper); color: var(--green-strong); }
 .flow-row { border: 1px solid transparent; border-radius: 6px; }

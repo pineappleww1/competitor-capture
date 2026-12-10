@@ -51,6 +51,7 @@ for (const dialog of [createDialog, noteDialog, $("directory-dialog")]) {
 function selectFlow(next) {
   showStatus(status, "");
   if (ids.flowId !== next.flowId) stepId = "";
+  revealDirectory(next);
   ids = next;
   history.replaceState(null, "", workspaceUrl(ids));
   render();
@@ -157,6 +158,50 @@ function directoryButton(scope, label) {
   return trigger;
 }
 
+const FOLD_PREFIX = "directory-fold:";
+const projectBranch = id => "project-" + id;
+const moduleBranch = id => "module-" + id;
+
+function syncBranch(toggle, children) {
+  children.hidden = localStorage.getItem(FOLD_PREFIX + children.id) === "closed";
+  toggle.setAttribute("aria-expanded", String(!children.hidden));
+}
+
+function revealDirectory(scope) {
+  for (const id of [projectBranch(scope.projectId), moduleBranch(scope.moduleId)]) {
+    if (localStorage.getItem(FOLD_PREFIX + id) === null) continue;
+    localStorage.removeItem(FOLD_PREFIX + id);
+    const children = $(id);
+    if (children) syncBranch(children.previousElementSibling.querySelector(".tree-toggle"), children);
+  }
+}
+
+function branchRow(item, scope, children, isProject) {
+  children.id = isProject ? projectBranch(item.id) : moduleBranch(item.id);
+  const heading = element(isProject ? "h3" : "h4", isProject ? "tree-project" : "tree-module");
+  const toggle = button("", "right", "tree-toggle", () => {
+    if (children.hidden) localStorage.removeItem(FOLD_PREFIX + children.id);
+    else localStorage.setItem(FOLD_PREFIX + children.id, "closed");
+    syncBranch(toggle, children);
+  });
+  toggle.insertAdjacentHTML("beforeend", icon(isProject ? "folder" : "layers", isProject ? 17 : 15));
+  toggle.append(element("span", "", item.name));
+  toggle.setAttribute("aria-controls", children.id);
+  toggle.disabled = !(isProject ? item.modules : item.flows).length;
+  syncBranch(toggle, children);
+  heading.append(toggle);
+  const row = element("div", isProject ? "directory-row" : "directory-row module-row");
+  row.append(heading, directoryButton(scope, item.name));
+  return row;
+}
+
+window.addEventListener("storage", event => {
+  if (event.key !== null && !event.key.startsWith(FOLD_PREFIX)) return;
+  for (const toggle of $("tree").querySelectorAll(".tree-toggle")) {
+    syncBranch(toggle, $(toggle.getAttribute("aria-controls")));
+  }
+});
+
 function renderTree() {
   const tree = $("tree");
   const key = JSON.stringify([state.recording?.flowId, state.projects.map(project => [
@@ -180,22 +225,11 @@ function renderTree() {
   }
   for (const project of state.projects) {
     const group = element("section", "project-group");
-    const projectName = element("h3", "tree-project");
-    projectName.innerHTML = icon("folder", 17);
-    projectName.append(element("span", "", project.name));
-    const projectRow = element("div", "directory-row");
-    projectRow.append(projectName, directoryButton(idsOf(project), project.name));
-    group.append(projectRow);
-
+    const modules = element("div", "tree-modules");
+    group.append(branchRow(project, idsOf(project), modules, true), modules);
     for (const module of project.modules) {
-      const moduleName = element("h4", "tree-module");
-      moduleName.innerHTML = icon("layers", 15);
-      moduleName.append(element("span", "", module.name));
-      const moduleRow = element("div", "directory-row module-row");
-      moduleRow.append(moduleName, directoryButton(idsOf(project, module), module.name));
-      group.append(moduleRow);
-
       const list = element("ul", "tree-flows");
+      modules.append(branchRow(module, idsOf(project, module), list, false), list);
       for (const flow of module.flows) {
         const row = element("li", "directory-row flow-row");
         const control = button(flow.name, "flow", "tree-flow", () => {
@@ -208,7 +242,6 @@ function renderTree() {
         row.append(control, directoryButton(idsOf(project, module, flow), flow.name));
         list.append(row);
       }
-      group.append(list);
     }
     groups.append(group);
   }
@@ -590,6 +623,7 @@ submit($("directory-form"), $("directory-status"), async data => {
   if (expected) await removeDirectoryItem(scope, expected);
   else {
     const created = await addDirectoryItem(scope, data.get("name"));
+    revealDirectory(created);
     if (created.flowId) {
       ids = created;
       stepId = "";
@@ -602,6 +636,7 @@ submit($("directory-form"), $("directory-status"), async data => {
 
 submit($("create-form"), $("create-status"), async data => {
   ids = await createRecordingFlow(data.get("project"), data.get("module"), data.get("flow"));
+  revealDirectory(ids);
   stepId = "";
   history.replaceState(null, "", workspaceUrl(ids));
   await refresh();
