@@ -5,6 +5,9 @@
   const CONTROL = 'button,a[href],summary,label,input,select,textarea,[tabindex],[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[role="checkbox"],[role="switch"]';
   const MENU = '[role="menu"],[role="listbox"],[popover]:popover-open,.ant-select-dropdown,.ant-dropdown-menu,.el-select-dropdown,.el-dropdown-menu,.ivu-select-dropdown,.arco-select-popup,.dropdown-menu';
   const TRIGGER = '[role="combobox"],[aria-haspopup="menu"],[aria-haspopup="listbox"],.ant-select,.el-select,.ivu-select,.arco-select';
+  const SELECT_ROOT = ".ant-select,.el-select,.ivu-select,.arco-select";
+  const menuIds = new WeakMap();
+  let menuSerial = 0;
   const OPTION = '[role="option"],[role="menuitem"],.ant-select-item-option,.el-select-dropdown__item,.ivu-select-item,.arco-select-option';
   const LAYERS = [
     ['提示', '[role="alert"],[role="status"],[aria-live="assertive"],[data-sonner-toast]'],
@@ -57,6 +60,27 @@
     return { x: left / innerWidth, y: top / innerHeight, w: (right - left) / innerWidth, h: (bottom - top) / innerHeight };
   }
 
+  function menuState(node, bounds) {
+    if (!menuIds.has(node)) menuIds.set(node, ++menuSerial);
+    const options = Array.from(node.querySelectorAll(OPTION + ",button,li")).filter(item => {
+      const rect = box(item);
+      return rect && rect.w * innerWidth > 8 && rect.h * innerHeight > 8;
+    });
+    const label = clean([...new Set(options.map(item => text(item)).filter(Boolean))].join(" ")) || text(node);
+    // A portal can reuse the same panel for two controls, even with identical options.
+    const key = [menuIds.get(node), Math.round(bounds.x * innerWidth / 8), label].join("|");
+    const animating = node.getAnimations().some(animation => animation.playState === "running"
+      && Number.isFinite(animation.effect?.getComputedTiming().endTime));
+    const loading = node.matches(LOADING) || [...node.querySelectorAll(LOADING)].some(box);
+    return { key, label, readable: Boolean(label) && !animating && !loading };
+  }
+
+  function triggerLabel(node) {
+    const root = node?.closest(SELECT_ROOT);
+    return text(node) || text(root?.querySelector(".ant-select-selection-placeholder,.ant-select-selection-item,[placeholder]"))
+      || text(root);
+  }
+
   function view() {
     const layers = [];
     for (const [kind, selector] of LAYERS) {
@@ -67,9 +91,10 @@
         if (kind === "菜单" && (bounds.w * innerWidth < 12 || bounds.h * innerHeight < 12
           || Number(getComputedStyle(node).opacity) < 0.85)) continue;
         const heading = node.querySelector("h1,h2,h3,[role=heading]");
-        const label = text(heading) || text(node);
+        const menu = kind === "菜单" ? menuState(node, bounds) : null;
+        const label = menu?.label || text(heading) || text(node);
         if (!label && (kind === "提示" || kind === "已选")) continue;
-        layers.push({ kind, label, box: bounds });
+        layers.push({ kind, label, box: bounds, ...(menu && { key: menu.key, readable: menu.readable }) });
         if (layers.length >= 16) break;
       }
       if (layers.length >= 16) break;
@@ -110,12 +135,12 @@
     const elapsed = now - pending.started;
     const prior = pending.before;
     const newLayers = prior ? after.layers.filter(item => !prior.layers.some(
-      layer => layer.kind === item.kind && layer.label === item.label
+      layer => layer.kind === item.kind && layer.label === item.label && layer.key === item.key
     )) : [];
     const menu = !pending.navigation && prior && after.url === prior.url && newLayers.find(
-      layer => layer.kind === "菜单" && layer.label
+      layer => layer.kind === "菜单" && layer.readable
     );
-    if (menu && !after.busy) return { ready: true, menu: menu.label };
+    if (menu) return { ready: true, menu: menu.key };
     const promptOnly = newLayers.length > 0 && newLayers.every(layer => layer.kind === "提示")
       && !after.layers.some(layer => layer.kind === "弹窗")
       && !pending.navigation && after.url === prior.url && after.heading === prior.heading && !pending.sawLoading;
@@ -146,6 +171,7 @@
       }
       candidate.sending = true;
       candidate.menu = menu;
+      if (menu) after.openMenuKey = menu;
       const reply = await tell({ type: "auto-settled", id: candidate.id, after, timedOut, menu });
       if (pending !== candidate) return;
       if (!reply?.retry) return stopWaiting();
@@ -174,7 +200,7 @@
     const option = original.closest(OPTION);
     const control = option || trigger || original.closest(CONTROL);
     const region = original.closest("main,nav,aside,header,footer");
-    const label = text(option) || (trigger && text(trigger)) || text(control ?? original) || text(original)
+    const label = text(option) || pointer?.label || triggerLabel(trigger) || text(control ?? original) || text(original)
       || (region?.matches("nav") ? "导航区" : "页面");
     const id = `${performance.timeOrigin}-${++serial}`;
     const before = pointer?.before ?? view();
@@ -215,7 +241,7 @@
   window.addEventListener("pointerdown", event => {
     if (!token || !event.isTrusted || event.button !== 0 || document.hidden) return;
     const node = event.composedPath().find(item => item instanceof Element);
-    down = node ? { node, at: Date.now(), before: view() } : null;
+    down = node ? { node, at: Date.now(), label: triggerLabel(node.closest(TRIGGER)), before: view() } : null;
   }, { capture: true, passive: true });
   window.addEventListener("click", clicked, { capture: true, passive: true });
   window.addEventListener("pagehide", stopWaiting);

@@ -59,7 +59,8 @@ async function compareImages(previous, current) {
 export async function describeState(batch, after, previous, image, incomplete) {
   const before = batch.before;
   const oldLayers = new Set(before.layers.map(value => `${value.kind}:${value.label}`));
-  const newLayer = after.layers.find(value => !oldLayers.has(`${value.kind}:${value.label}`));
+  const newLayer = (after.openMenuKey && after.layers.find(value => value.key === after.openMenuKey))
+    || after.layers.find(value => !oldLayers.has(`${value.kind}:${value.label}`));
   const dismissed = before.layers.find(value => value.kind !== "已选"
     && !after.layers.some(layer => value.kind === layer.kind && value.label === layer.label));
   const difference = await compareImages(previous, image).catch(() => ({}));
