@@ -35,6 +35,7 @@ let menuTrigger;
 let busy = false;
 let refreshRequest = 0;
 let initialized = false;
+let directoryKey;
 
 decorate();
 
@@ -48,6 +49,7 @@ for (const dialog of [createDialog, noteDialog, $("directory-dialog")]) {
 }
 
 function selectFlow(next) {
+  showStatus(status, "");
   if (ids.flowId !== next.flowId) stepId = "";
   ids = next;
   history.replaceState(null, "", workspaceUrl(ids));
@@ -137,14 +139,14 @@ function showDirectoryMenu(trigger, scope) {
   const { offsetWidth: width, offsetHeight: height } = directoryMenu;
   directoryMenu.style.left = Math.max(4, Math.min(innerWidth - width - 4, rect.right - width)) + "px";
   directoryMenu.style.top = (rect.bottom + height + 6 <= innerHeight ? rect.bottom + 2 : Math.max(4, rect.top - height - 2)) + "px";
-  directoryMenu.firstElementChild.focus();
+  directoryMenu.firstElementChild.focus({ preventScroll: true });
 }
 
 directoryMenu.addEventListener("beforetoggle", event => {
   if (event.newState === "closed") menuTrigger?.setAttribute("aria-expanded", "false");
 });
 directoryMenu.onkeydown = event => {
-  if (event.key === "Escape") menuTrigger?.focus();
+  if (event.key === "Escape") menuTrigger?.focus({ preventScroll: true });
 };
 function directoryButton(scope, label) {
   const trigger = button("", "more", "tree-more", () => showDirectoryMenu(trigger, scope));
@@ -157,10 +159,23 @@ function directoryButton(scope, label) {
 
 function renderTree() {
   const tree = $("tree");
+  const key = JSON.stringify([state.recording?.flowId, state.projects.map(project => [
+    project.id, project.name, project.modules.map(module => [
+      module.id, module.name, module.flows.map(flow => [flow.id, flow.name])
+    ])
+  ])]);
+  if (key === directoryKey) {
+    for (const control of tree.querySelectorAll(".tree-flow")) {
+      if (control.dataset.flowId === ids.flowId) control.setAttribute("aria-current", "page");
+      else control.removeAttribute("aria-current");
+    }
+    return;
+  }
+  directoryKey = key;
   if (directoryMenu.matches(":popover-open")) directoryMenu.hidePopover();
-  tree.replaceChildren();
+  const groups = document.createDocumentFragment();
   if (!state.projects.length) {
-    tree.append(element("p", "tree-empty", "创建流程后，项目和模块会出现在这里。"));
+    tree.replaceChildren(element("p", "tree-empty", "创建流程后，项目和模块会出现在这里。"));
     return;
   }
   for (const project of state.projects) {
@@ -184,10 +199,9 @@ function renderTree() {
       for (const flow of module.flows) {
         const row = element("li", "directory-row flow-row");
         const control = button(flow.name, "flow", "tree-flow", () => {
-          showStatus(status, "");
           selectFlow(idsOf(project, module, flow));
-          Array.from(tree.querySelectorAll('[aria-current="page"]'))[0]?.focus();
         });
+        control.dataset.flowId = flow.id;
         control.title = flow.name;
         if (ids.flowId === flow.id) control.setAttribute("aria-current", "page");
         if (state.recording?.flowId === flow.id) control.append(element("i", "record-dot", ""));
@@ -196,8 +210,9 @@ function renderTree() {
       }
       group.append(list);
     }
-    tree.append(group);
+    groups.append(group);
   }
+  tree.replaceChildren(groups);
 }
 
 function renderRecording() {
@@ -263,10 +278,16 @@ function renderFlow(project, module, flow) {
   else renderReview(flow);
 }
 
-function jump(flow, index, focusClass) {
-  stepId = flow.steps[index].id;
-  renderReview(flow);
-  document.querySelector(focusClass)?.focus();
+function jump(index, focusClass) {
+  const { flow } = locate(state, ids);
+  const step = flow?.steps[index];
+  if (!step || step.id === stepId) return;
+  stepId = step.id;
+  const list = $("step-list");
+  list.querySelector('[aria-current="step"]')?.removeAttribute("aria-current");
+  list.children[index].querySelector("button").setAttribute("aria-current", "step");
+  showStep(flow, step, index);
+  if (focusClass) document.querySelector(focusClass)?.focus({ preventScroll: true });
 }
 
 function renderReview(flow) {
@@ -275,12 +296,12 @@ function renderReview(flow) {
   stepId = step.id;
   $("step-count").textContent = String(flow.steps.length);
   const list = $("step-list");
-  list.replaceChildren();
+  const rows = document.createDocumentFragment();
 
   flow.steps.forEach((item, position) => {
     const row = element("li", "step-row");
     const name = item.action || item.title;
-    const control = button("", null, "step-button", () => jump(flow, position, '[aria-current="step"]'));
+    const control = button("", null, "step-button", () => jump(position));
     control.title = name;
     const summary = element("span", "step-summary");
     summary.append(element("span", "step-title", name));
@@ -288,8 +309,9 @@ function renderReview(flow) {
     control.append(element("span", "step-number", sequence(position)), summary);
     if (position === index) control.setAttribute("aria-current", "step");
     row.append(control);
-    list.append(row);
+    rows.append(row);
   });
+  list.replaceChildren(rows);
   if (displayedStep?.key !== previewKey(flow, step, index)) {
     showStep(flow, step, index);
   }
@@ -306,6 +328,7 @@ function clearPreview() {
 }
 
 function showStep(flow, step, index) {
+  const previousHeight = $("step-view").querySelector(".shot-images")?.getBoundingClientRect().height || 0;
   clearPreview();
   const preview = { key: previewKey(flow, step, index) };
   displayedStep = preview;
@@ -339,8 +362,8 @@ function showStep(flow, step, index) {
   });
   stepActions.append(annotate, up, down, remove);
 
-  const previous = button("", "left", "icon-button step-prev", () => jump(flow, index - 1, ".step-prev:not(:disabled), .step-next:not(:disabled)"));
-  const next = button("", "right", "icon-button step-next", () => jump(flow, index + 1, ".step-next:not(:disabled)"));
+  const previous = button("", "left", "icon-button step-prev", () => jump(index - 1, index === 1 ? ".step-next" : ".step-prev"));
+  const next = button("", "right", "icon-button step-next", () => jump(index + 1, index + 2 === flow.steps.length ? ".step-prev" : ".step-next"));
   previous.disabled = index === 0;
   next.disabled = index === flow.steps.length - 1;
   previous.setAttribute("aria-label", "上一步");
@@ -350,6 +373,7 @@ function showStep(flow, step, index) {
 
   const previousStep = flow.steps[index - 1];
   const images = element("div", "shot-images");
+  if (previousHeight) images.style.minHeight = previousHeight + "px";
   const compare = button("对照上一张", "compare", "button");
   const region = regionStyle(step.focus);
   const zoom = button("放大变化", "expand", "button");
@@ -371,6 +395,7 @@ function showStep(flow, step, index) {
     figure.setAttribute("aria-label", `查看${label || "当前状态"}原图`);
     const frame = element("span", "shot-frame");
     const img = element("img", "");
+    img.dataset.loading = "";
     img.alt = item.action || item.title;
     frame.append(img);
     if (marked && region) {
@@ -397,12 +422,18 @@ function showStep(flow, step, index) {
       currentImage = img;
       zoom.disabled = true;
     }
+    function releaseSpace() {
+      delete img.dataset.loading;
+      if (!images.querySelector("img[data-loading]")) images.style.minHeight = "";
+    }
     img.onload = () => {
+      releaseSpace();
       figure.disabled = false;
       if (marked && currentImage === img) zoom.disabled = false;
     };
     const failed = () => {
       img.replaceWith(element("p", "status", "这一步的原图无法显示。"));
+      releaseSpace();
     };
     img.onerror = failed;
     const cached = previewUrls.get(item.id);
@@ -427,6 +458,7 @@ function showStep(flow, step, index) {
 
   compare.setAttribute("aria-pressed", "false");
   compare.onclick = () => {
+    images.style.minHeight = images.getBoundingClientRect().height + "px";
     comparison = !comparison;
     compare.setAttribute("aria-pressed", String(comparison));
     compare.querySelector("span").textContent = comparison ? "返回单张" : "对照上一张";

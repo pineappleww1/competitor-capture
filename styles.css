@@ -27,6 +27,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; }
+.workbench { overflow-anchor: none; }
 h1, h2, h3, h4, p { margin: 0; }
 a { color: var(--green); text-underline-offset: 3px; }
 button, input, textarea, select { font: inherit; color: inherit; }
