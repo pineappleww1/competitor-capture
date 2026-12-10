@@ -323,7 +323,7 @@ export async function downloadArchive({ blob, filename }) {
   const url = URL.createObjectURL(blob);
   let id;
   try {
-    id = await chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false });
+    id = await chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: true });
     await new Promise((resolve, reject) => {
       const dispose = () => chrome.downloads.onChanged.removeListener(onChanged);
       function onChanged(delta) {

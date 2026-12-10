@@ -272,7 +272,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.type === "archive-and-open") {
         const ids = await finishFlow(message.scope);
         const url = new URL(workspaceUrl(ids));
-        url.searchParams.set("export", "1");
+        url.searchParams.set("archived", "1");
         await chrome.tabs.create({ url: url.href, windowId: message.windowId });
       }
     } else if (recorder?.tracks?.[message.tabId]) {

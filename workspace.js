@@ -283,7 +283,7 @@ function renderFlow(project, module, flow) {
   const scope = idsOf(project, module, flow);
   const actions = $("flow-actions");
   if (flow.completedAt) {
-    actions.replaceChildren(button("导出流程", "download", "button primary", () => archive(scope, false)));
+    actions.replaceChildren(button("导出流程", "download", "button primary", () => exportArchive(scope)));
   } else {
     const toggle = button(inProgress ? "暂停录制" : "开始录制", inProgress ? "pause" : "record", "button", () => run(async () => {
       if (inProgress) {
@@ -294,7 +294,7 @@ function renderFlow(project, module, flow) {
       }
       await refresh();
     }));
-    const complete = button("完成并归档", "archive", "button primary", () => archive(scope, true));
+    const complete = button("完成并归档", "archive", "button primary", () => completeArchive(scope));
     complete.dataset.empty = String(!flow.steps.length);
     actions.replaceChildren(toggle, complete);
   }
@@ -654,19 +654,24 @@ $("step-file").onchange = () => {
 
 imageDialog.addEventListener("close", () => $("full-image-slot").replaceChildren());
 
-function archive(scope, complete) {
+function completeArchive(scope) {
   return run(async () => {
-    if (complete) {
-      const response = await chrome.runtime.sendMessage({ type: "prepare-finish", flowId: scope.flowId });
-      if (response?.error) throw new Error(response.error);
-      await finishFlow(scope);
-    }
+    const response = await chrome.runtime.sendMessage({ type: "prepare-finish", flowId: scope.flowId });
+    if (response?.error) throw new Error(response.error);
+    const archived = await finishFlow(scope);
+    await refresh();
+    selectFlow(archived);
+    showStatus(status, "流程已保存到本机资料库。", "success");
+  }, "正在归档…");
+}
+
+function exportArchive(scope) {
+  return run(async () => {
     const fresh = await readState();
     const { project, module, flow } = locate(fresh, scope);
     if (!flow?.steps.length) throw new Error("此流程还没有截图。");
-    await refresh();
     await downloadArchive(await exportFlow(project, module, flow));
-    showStatus(status, `流程已下载到浏览器的下载目录 · ${project.name} / ${module.name}`, "success");
+    showStatus(status, `流程 ZIP 已导出 · ${project.name} / ${module.name}`, "success");
   }, "正在打包原图及离线回放页…");
 }
 
@@ -700,13 +705,13 @@ void getShortcut().then(shortcut => setShortcut($("empty-keys"), shortcut)).catc
 async function init() {
   await refresh();
   initialized = true;
-  if (params.has("export") && params.get("flowId") === ids.flowId && locate(state, ids).flow?.completedAt) {
+  if ((params.has("archived") || params.has("export")) && params.get("flowId") === ids.flowId && locate(state, ids).flow?.completedAt) {
     revealDirectory(ids);
     history.replaceState(null, "", workspaceUrl(ids));
-    await archive(ids, false);
+    showStatus(status, "流程已保存到本机资料库。", "success");
   }
   if (params.has("create") || params.has("finish")) history.replaceState(null, "", workspaceUrl(ids));
   if (params.has("create")) openCreate();
-  if (params.has("finish") && params.get("flowId") === ids.flowId) await archive(ids, true);
+  if (params.has("finish") && params.get("flowId") === ids.flowId) await completeArchive(ids);
 }
 void init().catch(error => showStatus(status, errorText(error), "error"));
