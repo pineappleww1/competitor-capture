@@ -1,6 +1,17 @@
 import { validRegion } from "./recording-state.js";
 
-const saveAction = /保存|提交|确定|确认|删除|完成/;
+const actionLabel = action => (action || "").split(" → ").at(-1).replace(/^点击\s*/, "").trim();
+const isSave = action => /^(?:保存|提交|确认提交|确认保存)(?:$|并|修改|更改|订单|表单)/.test(actionLabel(action).replace(/\s+/g, ""));
+const usable = value => typeof value === "string" && value.trim() && value.length <= 60 && !/https?:|^\/|[?&]\w+=|^（默认）$/.test(value);
+function titleCandidate(page, rank, value) {
+  if (!usable(value)) return;
+  const prior = page.titles.get(value);
+  if (!prior || rank < prior.rank) page.titles.set(value, { rank, count: 1 });
+  else if (prior.rank === rank) prior.count++;
+}
+function pageTitle(page) {
+  return [...page.titles].sort(([,a],[,b]) => a.rank-b.rank || b.count-a.count)[0]?.[0] || "未命名页面";
+}
 const vague = /界面局部变化|可见界面发生变化|未检测到明显|点击后的页面状态/;
 const md = (value) =>
   String(value ?? "")
@@ -67,6 +78,7 @@ function newPage(key) {
     titles: new Map(),
     flows: new Set(),
     steps: [],
+    images: [],
     entered: new Map(),
     exited: new Map(),
     inside: 0,
@@ -91,9 +103,9 @@ function newPage(key) {
     ),
   };
 }
-function representative(page, step, why) {
+function representative(page, step, why, priority) {
   if (!step.image) return;
-  const key = JSON.stringify([step.image, step.focus ?? null]);
+  const key = step.image;
   let rep = page.representatives.get(key);
   if (!rep) {
     rep = {
@@ -101,10 +113,12 @@ function representative(page, step, why) {
       image: step.image,
       aiImage: step.aiImage,
       focusImage: step.focusImage ?? null,
-      evidence: [],
+      priority, evidence: [],
     };
     page.representatives.set(key, rep);
   }
+  if (priority < rep.priority) Object.assign(rep, {ref: step.ref, aiImage: step.aiImage, focusImage: step.focusImage ?? null});
+  rep.priority = Math.min(rep.priority, priority);
   rep.evidence.push({ ref: step.ref, reason: why });
 }
 function mergeSnapshot(page, step) {
@@ -148,7 +162,11 @@ export function organizePages(project) {
       if (!flow.goal) gap(name, "流程没有填写验证目标");
       let prev = null,
         dialog = "",
-        openMenu = null;
+        openMenu = null,
+        awaitingReturn = null;
+      const reportReturn = () => {
+        if (awaitingReturn) gap(awaitingReturn.ref, "未确认保存后回到列表或详情，请按验证目标核实结果");
+      };
       for (const step of flow.steps) {
         const key = pageKey(step, flow);
         if (!pages.has(key)) pages.set(key, newPage(key));
@@ -163,30 +181,44 @@ export function organizePages(project) {
         else if (kind === "弹窗") dialog = label || "未命名弹窗";
         const tab = step.snapshot?.tabs?.find((t) => t.selected)?.label || step.section || "（默认）";
         const menu = kind === "菜单" ? label || "下拉" : "";
-        const state = JSON.stringify([tab, dialog, menu]);
+        const state = JSON.stringify([tab, dialog]);
         p.steps.push(step.ref);
         p.flows.add(name);
-        p.titles.set(step.heading || step.title, (p.titles.get(step.heading || step.title) ?? 0) + 1);
+        titleCandidate(p, 0, step.snapshot?.breadcrumb?.at(-1));
+        titleCandidate(p, 1, step.heading);
+        titleCandidate(p, 2, step.snapshot?.nav?.split(" / ").at(-1));
+        if (cross || !prev || kind === "跳转") {
+          const entry = actionLabel(action);
+          if (!/^(自动录制起点|页面跳转|页面|开始|进入|返回|关闭|取消|Close|保存)$/.test(entry.replace(/\s+/g,""))) {
+            const contextual = /^(新建|编辑|详情)$/.test(entry) && usable(flow.name);
+            titleCandidate(p, 3, contextual ? entry + " · " + flow.name : entry);
+          }
+        }
+        const segment = key.split("/").slice(1).filter(v => v && v !== ":id").at(-1);
+        titleCandidate(p, 4, segment);
+        titleCandidate(p, 5, step.title);
+        if (step.image) p.images.push({ref: step.ref, image: step.image});
         mergeSnapshot(p, step);
         evidence(p.snapshot.tabs, tab, step.ref);
         evidence(p.snapshot.dialogs, dialog, step.ref);
         evidence(p.snapshot.menus, menu, step.ref);
         if (step.changes && Object.values(step.changes).some((v) => (Array.isArray(v) ? v.length : v)))
           p.changes.push({ ref: step.ref, ...step.changes });
-        if (!p.states.has(state)) p.states.set(state, { tab, dialog, menu, refs: [], imageRef: null });
+        if (!p.states.has(state)) p.states.set(state, { tab, dialog, refs: [], imageRef: null });
         const st = p.states.get(state);
         st.refs.push(step.ref);
         if (!st.imageRef && step.image) {
           st.imageRef = step.ref;
-          representative(p, step, "首次记录该状态");
+          representative(p, step, "首次记录该状态", 3);
         }
         if ([step.changes?.fields, step.changes?.tables, step.changes?.filters].some((list) => list?.length))
-          representative(p, step, "字段、列表或筛选值变化");
-        if (saveAction.test(action)) representative(p, step, "保存类操作后");
-        if (vague.test(res) || /提示|报错|错误|失败/.test(res) || step.snapshot?.messages?.length)
-          representative(p, step, "提示或需复看反馈");
+          representative(p, step, "字段、列表或筛选值变化", 4);
+        if (isSave(action)) representative(p, step, "保存类操作后", 1);
+        if (kind === "提示" || /报错|错误|失败/.test(res) || step.changes?.messages?.length)
+          representative(p, step, "提示或报错", 0);
+        else if (vague.test(res) && !menu) representative(p, step, "需复看反馈", 5);
         if (cross) {
-          representative(prev.p, prev.step, "离开页面前");
+          representative(prev.p, prev.step, "离开页面前", 2);
           const edgeKey = JSON.stringify([prev.p.key, key, action]);
           if (!edges.has(edgeKey)) edges.set(edgeKey, { from: prev.p.key, to: key, action, refs: [] });
           edges.get(edgeKey).refs.push([prev.step.ref, step.ref]);
@@ -199,43 +231,54 @@ export function organizePages(project) {
         if (/未检测到明显/.test(res)) gap(step.ref, "未检测到画面变化，请核对反馈");
         if (!step.image) gap(step.ref, "此步骤缺图");
         if (step.kind === "auto" && !res) gap(step.ref, "缺少页面反馈记录");
-        if (openMenu) {
-          const options = openMenu.options.split(/\s+/).filter(Boolean);
-          if (
-            !(kind === "筛选" || step.changes?.filters?.length || options.some((opt) => action.includes(opt)))
-          )
-            gap(openMenu.ref, "下拉展开后缺少明确的选中结果");
-          openMenu = null;
+        const field = actionLabel(action).replace(/（下拉）$/, "");
+        if (openMenu && !cross && field === openMenu.field && !/^(筛选|已选|填写)$/.test(kind)
+          && !step.changes?.filters?.length && !step.changes?.fields?.length) {
+          gap(openMenu.ref, "再次操作同一下拉字段，缺少明确的选中结果");
         }
-        if (menu) openMenu = { ref: step.ref, options: menu };
-        prev = { p, step, state };
+        openMenu = menu && field && !/^(页面|下拉)$/.test(field) ? {ref:step.ref, field} : null;
+        if (isSave(action)) {
+          reportReturn();
+          awaitingReturn = {ref:step.ref, origin:prev?.p.key ?? key, dialog:prev?.dialog ?? ""};
+        }
+        if (awaitingReturn) {
+          const destination = [step.heading, step.snapshot?.breadcrumb?.at(-1), step.snapshot?.nav,
+            tab, kind === "跳转" ? label : "", key].filter(Boolean).join(" ");
+          const changedPage = key !== awaitingReturn.origin || Boolean(awaitingReturn.dialog && !dialog)
+            || kind === "跳转" || kind === "弹窗消失";
+          const validation = [label, ...(step.changes?.messages ?? [])].join(" ");
+          if ((kind === "提示" && /请|必填|失败|无效|错误|不可|不能为空/.test(validation)) ||
+            (changedPage && !dialog && /列表|详情|资料|\/(list|detail|drawerDetail)(?:\/|$)/i.test(destination))) awaitingReturn = null;
+        }
+        prev = { p, step, state, dialog };
       }
-      if (openMenu) gap(openMenu.ref, "下拉展开后流程结束，缺少选择结果");
-      if (!prev) {
-        gap(name, "未记录入口及结果");
-        continue;
-      }
-      const last = prev.step;
-      if (
-        !saveAction.test(last.action ?? "") ||
-        !/列表|详情|资料/.test([last.result, last.heading, last.title].join(" "))
-      )
-        gap(last.ref, "未确认保存后回到列表或详情，请按验证目标核实结果");
+      if (!prev) gap(name, "未记录入口及结果");
+      reportReturn();
     }
   const sorted = [...pages.values()].sort((a, b) => b.steps.length - a.steps.length);
   const ids = new Map(sorted.map((p, i) => [p.key, "P" + String(i + 1).padStart(2, "0")]));
+  for (const p of sorted) {
+    const ranked = [...p.representatives.values()].sort((a,b) => a.priority - b.priority);
+    // One generic change is sufficient when more specific evidence is available.
+    const weak = ranked.find(r => r.priority === 5);
+    const selected = ranked.filter(r => r.priority < 5 || r === weak).slice(0, 8);
+    p.selected = selected.sort((a,b) => p.steps.indexOf(a.ref) - p.steps.indexOf(b.ref));
+    const shown = new Set(selected.map(r => r.ref));
+    p.additional = p.images.filter(image => !shown.has(image.ref));
+  }
   return {
     pages: sorted.map((p) => ({
       id: ids.get(p.key),
       key: p.key,
-      title: [...p.titles].sort((a, b) => b[1] - a[1])[0]?.[0] || p.key,
+      title: pageTitle(p),
       flows: [...p.flows],
       steps: p.steps,
       entered: evidenceList(p.entered),
       exited: evidenceList(p.exited),
       inside: p.inside,
       states: [...p.states.values()],
-      representatives: [...p.representatives.values()],
+      representatives: p.selected,
+      additional: p.additional,
       snapshot: Object.fromEntries(Object.entries(p.snapshot).map(([k, v]) => [k, evidenceList(v)])),
       changes: p.changes,
     })),
@@ -285,6 +328,8 @@ export function pageFiles(project) {
           " · " +
           rep.evidence.map((e) => e.ref + " " + e.reason).join("；"),
       );
+    if (p.additional.length) lines.push("", "## 其他可补看的步骤", "",
+      ...p.additional.map(item => `- [${item.ref} 原图](../../${item.image})`));
     const labels = {
       breadcrumb: "面包屑",
       nav: "导航",

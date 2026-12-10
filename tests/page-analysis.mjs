@@ -18,3 +18,34 @@ test("group recording IDs and retain departure, error and missing-image evidence
   assert.deepEqual(pages[0].representatives.map(r=>r.ref),["A","B","C"]);
   assert.ok(gaps.some(g=>g.ref==="D" && g.reason.includes("缺图")));
 });
+
+test("menu browsing, navigation names and evidence budgets", () => {
+  const steps = Array.from({length: 16}, (_, i) => ({
+    ref: "S" + i, url: "https://example.org/form", title: "站点",
+    action: "点击 字段" + i, result: "菜单 · 全部 我的",
+    image: "image" + i, snapshot: {breadcrumb:["首页","新建商机"]},
+  }));
+  steps[14].action = steps[13].action;
+  steps[15].action = "点击 保 存";
+  steps[15].result = "提示 · 请添加产品";
+  const inspect = () => organizePages({modules:[{name:"CRM",flows:[{name:"商机",goal:"验证表单",steps}]}]});
+  const {pages:[page], gaps} = inspect();
+  assert.equal(page.title, "新建商机");
+  assert.equal(page.states.length, 1);
+  assert.ok(page.representatives.some(r => r.ref === "S15"));
+  assert.equal(page.representatives.length + page.additional.length, 16);
+  assert.deepEqual(gaps.map(g=>g.ref), ["S13"]);
+  for (const step of steps) step.result = "提示 · 有错误";
+  assert.equal(inspect().pages[0].representatives.length, 8);
+});
+
+test("a successful return can occur before the last step", () => {
+  const steps = [["/new","点击 保存","点击后的页面状态"],["/list","页面跳转","跳转 · 商机列表"],
+    ["/other","点击 工作台","跳转 · 工作台"]].map(([path,action,result],i)=>({
+      url:"https://example.org"+path,ref:"S"+i,action,result,image:"img"+i
+    }));
+  const inspect = () => organizePages({modules:[{name:"CRM",flows:[{goal:"验证",steps}]}]}).gaps;
+  assert.equal(inspect().length,0);
+  steps.splice(1,1);
+  assert.deepEqual(inspect().map(g=>g.ref),["S0"]);
+});

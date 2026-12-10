@@ -37,6 +37,24 @@
   let serial = 0;
   let down;
   let previousMenu;
+  let pointerSequence = 0;
+  const boundaries = new Map();
+  let boundary;
+  let previewTimer;
+  function noteMutation(records) {
+    if (boundary && records.some(m => !m.target.parentElement?.closest("head,script,style"))) {
+      const at = Date.now();
+      boundary.firstChange ??= at;
+      if (boundary.clicked) boundary.afterClickChange ??= at;
+    }
+  }
+  const boundaryObserver = new MutationObserver(noteMutation);
+  function endBoundary() {
+    noteMutation(boundaryObserver.takeRecords());
+    if (boundary) boundary.end = Date.now();
+    boundaryObserver.disconnect();
+    boundary = null;
+  }
 
   const clean = (value, limit = 82) => globalThis.competitorSnapshot.scrub((value ?? "").replace(/\s+/g, " ").trim(), maskContacts).slice(0, limit);
   function text(node, fallback = "") {
@@ -87,7 +105,7 @@
     for (const [kind, selector] of LAYERS) {
       for (const node of document.querySelectorAll(selector)) {
         const bounds = box(node);
-        if (!bounds) continue;
+        if (!bounds || (kind === "提示" && !globalThis.competitorSnapshot.isMessage(node))) continue;
         // Some select components expose a tiny ARIA list beside the painted options.
         if (kind === "菜单" && (bounds.w * innerWidth < 12 || bounds.h * innerHeight < 12
           || Number(getComputedStyle(node).opacity) < 0.85)) continue;
@@ -124,6 +142,7 @@
   function stopWaiting() {
     clearTimeout(timer);
     observer.disconnect();
+    clearTimeout(previewTimer);
     pending = null;
   }
 
@@ -194,6 +213,23 @@
     observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: WATCHED });
     timer = setTimeout(sample, 0);
+    if (expectMenu) {
+      const candidate = pending;
+      const preview = () => {
+        if (pending !== candidate || document.hidden) return;
+        const v = view(false);
+        const menu = v.layers.findLast(layer => layer.kind === "菜单");
+        // Fading panels are omitted from view() until their text is legible.
+        // Taking a slot for the invisible first frame starves the adjacent menu.
+        const age = performance.now()-candidate.started;
+        if ((!menu && age < 200) || (menu && !menu.readable && age < 280)) {
+          previewTimer = setTimeout(preview, 40);
+          return;
+        }
+        void tell({type:"auto-preview", id, url:v.url, menu:menu?.key || "", early:v.busy || Boolean(menu && !menu.readable)});
+      };
+      previewTimer = setTimeout(preview, 80);
+    }
   }
 
   function clicked(event) {
@@ -201,12 +237,14 @@
     const original = event.composedPath().find(node => node instanceof Element);
     if (!original) return;
     const pointer = down && (down.node === original || down.node.contains(original) || original.contains(down.node)) ? down : null;
+    noteMutation(boundaryObserver.takeRecords());
+    if (boundary) boundary.clicked = Date.now();
     down = null;
     const trigger = original.closest(TRIGGER);
     const option = original.closest(OPTION);
     const control = option || trigger || original.closest(CONTROL);
     const atPoint = document.elementFromPoint(event.clientX, event.clientY) ?? original;
-    const date = original.closest('td[title],td[aria-label],[role=gridcell],.el-date-table td,.ant-picker-cell');
+    const date = original.closest('.ant-picker-cell,.ant-picker-panel td,.el-date-table td,.arco-picker-date,.ivu-date-picker-cells-cell,[data-date-picker] [role=gridcell]');
     const field = original.closest('input,textarea,select,[role=combobox]') || trigger?.querySelector('input,select');
     const region = original.closest('dialog,[role=dialog],main,nav,aside,header,footer');
     const short = value => value && value.length <= 24 && value.split(/\s+/).length < 3 && !/\d{12,}/.test(value);
@@ -225,7 +263,7 @@
     const id = `${performance.timeOrigin}-${++serial}`;
     const before = pointer?.before ?? view();
     previousMenu = pending?.menu ? { id: pending.id, label: pending.menu, ended: pointer?.at ?? Date.now() } : null;
-    void tell({ type: "auto-click", id, action, blank: !control && !candidates.some(short), before });
+    void tell({ type: "auto-click", id, action, pointerKey:pointer?.key, blank: !control && !candidates.some(short), before });
     waitFor(id, false, before, Boolean(trigger && !option));
   }
 
@@ -236,6 +274,8 @@
       minimumWait = normalizeWait(message.minimumWait);
       if (token !== message.token) {
         stopWaiting();
+        endBoundary();
+        boundaries.clear();
         token = message.token;
       }
       if (message.pendingId && pending?.id !== message.pendingId) waitFor(message.pendingId, true);
@@ -243,11 +283,28 @@
     } else if (message?.token && message.token === token) {
       if (message.type === "recorder-disarm") {
         stopWaiting();
+        endBoundary();
+        boundaries.clear();
         token = null;
       }
+      if (message.type === "preview-verify") {
+        const mark = [...boundaries.values()].find(b => b.id === message.id);
+        const sameDocument = !document.hidden && location.href === message.url;
+        const certain = mark ? message.capturedAt < (mark.firstChange ?? mark.end ?? Infinity)
+          && message.capturedAt < (mark.end ?? Infinity) : pending?.id === message.id;
+        const overlaps = mark && message.startedAt < mark.down && message.capturedAt < (mark.end ?? Infinity);
+        reply({current:Boolean(sameDocument && (certain || overlaps)), uncertain:!certain});
+        return false;
+      }
       if (message.type === "interrupt-verify") {
-        reply({current:pending?.id===message.id && serial===message.serial && location.href===message.url && !document.hidden &&
-          JSON.stringify(view().snapshot)===JSON.stringify(message.snapshot)});
+        const mark = boundaries.get(message.key);
+        const at = message.capturedAt;
+        const within = mark?.id === message.id && location.href === message.url && !document.hidden
+          && at >= mark.down && at < (mark.end ?? Infinity);
+        const cleanFrame = within && at < (mark.firstChange ?? Infinity);
+        const pressFrame = within && mark.firstChange != null && mark.firstChange <= (mark.clicked ?? Infinity)
+          && at < (mark.afterClickChange ?? Infinity);
+        reply({current: Boolean(cleanFrame || pressFrame), uncertain: Boolean(!cleanFrame && pressFrame)});
         return false;
       }
       if (message.type === "recorder-verify") {
@@ -267,11 +324,21 @@
   window.addEventListener("pointerdown", event => {
     if (!token || !event.isTrusted || event.button !== 0 || document.hidden) return;
     const node = event.composedPath().find(item => item instanceof Element);
+    endBoundary();
     down = node ? { node, at: Date.now(), label: triggerLabel(node.closest(TRIGGER)), before: view() } : null;
-    if (pending && down) void tell({type:"auto-interrupt",id:pending.id,serial,after:down.before});
+    if (pending && down) {
+      down.key = ++pointerSequence;
+      boundary = {id:pending.id, down:down.at};
+      boundaries.set(down.key, boundary);
+      if (boundaries.size > 16) boundaries.delete(boundaries.keys().next().value);
+      boundaryObserver.observe(document.documentElement,{subtree:true, childList:true, characterData:true,
+        attributes:true, attributeFilter:WATCHED});
+      void tell({type:"auto-interrupt",id:pending.id,key:down.key,url:location.href,menu:down.before.layers.findLast(l => l.kind === "菜单")?.key || ""});
+    }
   }, { capture: true, passive: true });
   window.addEventListener("click", clicked, { capture: true, passive: true });
-  window.addEventListener("pagehide", stopWaiting);
+  window.addEventListener("pagehide", () => { stopWaiting(); endBoundary(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) endBoundary(); });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.maskContacts) maskContacts = changes.maskContacts.newValue !== false;
     if (area === "local" && changes.captureMinimumWait) minimumWait = normalizeWait(changes.captureMinimumWait.newValue);

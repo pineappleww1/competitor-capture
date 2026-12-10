@@ -4,7 +4,7 @@
   const controlSelector =
     "input:not([type=password]):not([type=hidden]),select,textarea,[role=combobox],[contenteditable=true]";
   const messages =
-    "[role=alert],[role=status],[aria-live=assertive],[data-sonner-toast],.ant-message-notice,.ant-notification-notice,.ant-form-item-explain-error,.el-message,.el-form-item__error,.arco-message,.ivu-message,.invalid-feedback";
+    "[role=alert],[role=status],[aria-live=assertive],[data-sonner-toast],.ant-message-notice,.ant-notification-notice,.ant-form-item-explain-error,.has-error .ant-form-explain,.ant-form-item-has-error .ant-form-item-explain,.ant-form-item-with-help .ant-form-explain,.el-message,.el-form-item__error,.arco-message,.ivu-message,.invalid-feedback";
   const scrub = (value, mask) =>
     mask
       ? value
@@ -57,7 +57,7 @@
     rect.bottom > 0 &&
     rect.left < innerWidth &&
     rect.top < innerHeight;
-  function visible(el) {
+  function visible(el, clips) {
     if (
       !el ||
       el.closest("[aria-hidden=true],[hidden]") ||
@@ -75,14 +75,20 @@
       parent && parent !== document.documentElement;
       parent = parent.parentElement
     ) {
-      const style = getComputedStyle(parent);
-      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
-      const bounds = parent.getBoundingClientRect();
-      if (style.overflowX !== "visible") {
+      let clip = clips?.get(parent);
+      if (clip === undefined) {
+        const style = getComputedStyle(parent);
+        clip = style.overflowX === "visible" && style.overflowY === "visible" ? null :
+          {overflowX:style.overflowX, overflowY:style.overflowY, bounds:parent.getBoundingClientRect()};
+        clips?.set(parent,clip);
+      }
+      if (!clip) continue;
+      const {bounds} = clip;
+      if (clip.overflowX !== "visible") {
         left = Math.max(left, bounds.left);
         right = Math.min(right, bounds.right);
       }
-      if (style.overflowY !== "visible") {
+      if (clip.overflowY !== "visible") {
         top = Math.max(top, bounds.top);
         bottom = Math.min(bottom, bounds.bottom);
       }
@@ -90,11 +96,15 @@
     }
     return true;
   }
+  function isMessage(el) {
+    return !el.matches('[role=status]') || el.matches('[role=status][aria-live=assertive],.ant-message-notice,.el-message,[data-sonner-toast]')
+      || /成功|失败|错误|请(?:先|选择|填写|添加)|已(?:保存|提交|删除)|必填|required|success|failed|error/i.test(el.innerText);
+  }
   function visibleMessages(mask) {
     return [
       ...new Set(
         Array.from(document.querySelectorAll(messages))
-          .filter(visible)
+          .filter(el => visible(el) && isMessage(el))
           .map((el) => scrub(norm(el.innerText), mask).slice(0, 100))
           .filter(Boolean),
       ),
@@ -102,11 +112,18 @@
   }
 
   function capture(mask = true) {
+    const started = performance.now();
+    const clips = new WeakMap(), visibility = new WeakMap();
+    const seen = el => {
+      if (!el) return false;
+      if (!visibility.has(el)) visibility.set(el,visible(el,clips));
+      return visibility.get(el);
+    };
     const str = (v, max = 100) => scrub(norm(v), mask).slice(0, max);
     const nodes = (root, selector, limit = 32) => {
       const out = [];
       for (const el of root.querySelectorAll(selector)) {
-        if (visible(el)) out.push(el);
+        if (seen(el)) out.push(el);
         if (out.length >= limit) break;
       }
       return out;
@@ -174,7 +191,7 @@
         visibleRows: nodes(el, "tbody tr,[role=row]", 1000).filter((row) =>
           row.querySelector("td,[role=cell],[role=gridcell]"),
         ).length,
-        rows: nodes(el, "tbody tr,[role=row]")
+        rows: nodes(el, "tbody tr,[role=row]", 5)
           .map((row) => nodes(row, "td,[role=cell],[role=gridcell]").map((cell) => str(cell.innerText, 40)))
           .filter((row) => row.length)
           .slice(0, 5),
@@ -226,6 +243,26 @@
         : null,
       text: "",
     };
+    const active = '[aria-checked=true],[aria-pressed=true],.active,.is-active,.selected,.is-selected';
+    for (const group of nodes(document,'[data-filter],[role=radiogroup],.filter-item,.filter-group,.filter-row,[class*="filterItem"],[class*="filter-row"]')) {
+      const label = str(group.getAttribute("aria-label") || group.querySelector('label,[data-filter-label],.label,.filter-label')?.innerText
+        || group.innerText.match(/^([^：:\n]{1,18})[：:]/)?.[1]);
+      const selected = texts(group,active);
+      if (label && selected.length && !snap.filters.some(f => f.label === label))
+        snap.filters.push({label, selected, options:texts(group,'[role=radio],button,[data-option]')});
+    }
+    // Some CRMs render their applied criteria as removable "field-value" chips.
+    for (const area of nodes(document,'[data-selected-filters],[class$="-selectArea"],.selected-filters,.filter-tags')) {
+      const walker = document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
+      for (let n=walker.nextNode(); n; n=walker.nextNode()) {
+        const pair = norm(n.data).match(/^([^：:\-]{1,24})[：:\-]\s*(.{1,60})$/);
+        if (!pair || !seen(n.parentElement)) continue;
+        const label = str(pair[1]), value = str(pair[2]);
+        let item = snap.filters.find(f => f.label === label);
+        if (!item) { item = {label,options:[],selected:[]}; snap.filters.push(item); }
+        if (!item.selected.includes(value)) item.selected.push(value);
+      }
+    }
     const root = document.querySelector("main,[role=main]") || document.body;
     if (root) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -236,11 +273,16 @@
           !el ||
           el.closest("script,style,textarea,input,select,[hidden],[aria-hidden=true]") ||
           !norm(n.data) ||
-          !visible(el)
+          !seen(el)
         )
           continue;
         range.selectNodeContents(n);
-        if (inViewport(range.getBoundingClientRect())) snap.text += " " + str(n.data, 2000);
+        if (inViewport(range.getBoundingClientRect())) {
+          const value = str(n.data, 2000);
+          snap.text += " " + value;
+          if (value.length <= 50 && /(?:不能为空|不可为空|为必填项)[！!。]?$/.test(value)
+            && !snap.messages.includes(value) && snap.messages.length < 20) snap.messages.push(value);
+        }
       }
       snap.text = snap.text.trim().slice(0, 2000);
     }
@@ -261,7 +303,9 @@
       while (list?.length && bytes() > 10240) list.pop();
     }
     while (bytes() > 10240 && snap.nav) snap.nav = snap.nav.slice(0, Math.max(0, snap.nav.length - 128));
+    const elapsed = performance.now() - started;
+    if (elapsed >= 30) console.debug("竞品影档 · 文字快照耗时", Math.round(elapsed), "ms");
     return snap;
   }
-  globalThis.competitorSnapshot = { capture, fieldLabel, scrub, visibleMessages };
+  globalThis.competitorSnapshot = { capture, fieldLabel, scrub, visibleMessages, isMessage };
 })();

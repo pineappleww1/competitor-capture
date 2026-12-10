@@ -56,14 +56,18 @@ const errorText = error => /[a-zA-Z]{3}/.test(error?.message ?? "")
   : error?.message || "截图失败，请重试。";
 
 async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immediate = false) {
-  // Leave one capture available for a dropdown immediately after recording starts.
-  const oldest = reserveNext ? captureAttempts.at(-1) : captureAttempts.length === 2 ? captureAttempts[0] : null;
-  const wait = oldest == null ? 0 : oldest + 1050 - performance.now();
-  if (immediate && wait > 0) return null;
-  if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
   const current = await activeTab(tab.windowId);
   if (current?.id !== tab.id || current.url !== expectedUrl || current.status === "loading") return null;
-
+  // Recheck the quota after each wait: an early dropdown frame may reserve a slot.
+  for (;;) {
+    const oldest = reserveNext ? captureAttempts.at(-1) : captureAttempts.length === 2 ? captureAttempts[0] : null;
+    const wait = oldest == null ? 0 : oldest + 1050 - performance.now();
+    if (wait <= 0) break;
+    if (immediate) return null;
+    await new Promise(resolve => setTimeout(resolve, wait));
+    const active = await activeTab(tab.windowId);
+    if (active?.id !== tab.id || active.url !== expectedUrl || active.status === "loading") return null;
+  }
   if (captureAttempts.length === 2) captureAttempts.shift();
   captureAttempts.push(performance.now());
   const at = new Date().toISOString();
@@ -73,7 +77,7 @@ async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immed
   if (after?.id !== tab.id || after.url !== expectedUrl || after.status === "loading") return null;
 
   return {
-    capturedAt, image: await (await fetch(dataUrl)).blob(),
+    startedAt:Date.parse(at), capturedAt, image: await (await fetch(dataUrl)).blob(),
     metadata: { at, title: (after.title || new URL(after.url).hostname).slice(0, 10000), url: after.url }
   };
 }
@@ -118,6 +122,7 @@ const toPage = (tabId, message) => chrome.tabs.sendMessage(tabId, message, { fra
 async function disarm(tabId, token) {
   clearTimeout(badgeTimers.get(tabId));
   badgeTimers.delete(tabId);
+  armedDocuments.delete(tabId);
   await toPage(tabId, { type: "recorder-disarm", token }).catch(() => {});
   await badge(tabId, "", "竞品影档");
 }
@@ -133,6 +138,7 @@ async function armRecorder(recorder, tabId) {
   const track = recorder.tracks[tabId];
   const [injection] = await chrome.scripting.executeScript({ target: { tabId }, files: ["snapshot.js", "recorder.js"] });
   track.documentId = injection.documentId;
+  armedDocuments.set(tabId,{documentId:track.documentId,token:recorder.token});
   const { captureMinimumWait, maskContacts } = await chrome.storage.local.get({ captureMinimumWait: 0, maskContacts:true });
   const reply = await chrome.tabs.sendMessage(tabId, { type: "recorder-arm", minimumWait: captureMinimumWait, maskContacts, token: recorder.token, pendingId: track.pending?.id },
     { documentId: injection.documentId });
@@ -185,6 +191,42 @@ function snapshotKey(snapshot) {
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key,value[key]])) : value);
 }
 
+// Only a confirmed click consumes this provisional frame. Dragging or selecting text
+// leaves the normal slow-load observer in charge.
+const provisional = new Map();
+const previews = new Map();
+const armedDocuments = new Map();
+function startPreview(message, sender) {
+  const key = message.id;
+  if (previews.has(key)) return;
+  const frame = { documentId:sender.documentId, token:message.token, menu:message.menu, early:message.early };
+  frame.shot = (async () => {
+    let armed = armedDocuments.get(sender.tab.id);
+    if (!armed) {
+      const recorder = await readRecorder();
+      armed = {token:recorder?.token,documentId:recorder?.tracks[sender.tab.id]?.documentId};
+    }
+    if (armed.token !== message.token || armed.documentId !== sender.documentId) return null;
+    const shot = await screenshot(sender.tab,message.url,false,true);
+    if (!shot) {frame.reason="当前标签页或截图配额不可用"; return null;}
+    const check = await chrome.tabs.sendMessage(sender.tab.id,{type:"preview-verify",token:message.token,
+      id:key,url:message.url,startedAt:shot.startedAt,capturedAt:shot.capturedAt},{documentId:sender.documentId});
+    if (!check?.current) frame.reason="截图期间页面已切换";
+    return check?.current ? {...shot,uncertain:check.uncertain} : null;
+  })().catch(() => {frame.reason="浏览器未返回可验证的截图";return null;});
+  previews.set(key,frame);
+  if (previews.size > 12) previews.delete(previews.keys().next().value);
+  setTimeout(() => previews.delete(key), 20000);
+  return frame.shot;
+}
+async function matchingPreview(id, sender, message, menu, allowEarly = false) {
+  const frame = previews.get(id);
+  if (!frame || frame.documentId !== sender.documentId || frame.token !== message.token) return null;
+  const shot = await frame.shot;
+  if (!shot) return null;
+  if (frame.menu === menu && !frame.early && !shot.uncertain) return shot;
+  return allowEarly ? {...shot, early:frame.early || frame.menu !== menu} : null;
+}
 async function receivePage(message, sender) {
   const recorder = await readRecorder();
   const tabId = sender.tab.id;
@@ -197,29 +239,42 @@ async function receivePage(message, sender) {
   }
 
   const tab = await chrome.tabs.get(tabId);
-  async function interrupted(after, shot) {
+  async function interrupted(after, shot, uncertain = false) {
     const pending = track.pending;
+    const open = after.layers.findLast(layer => layer.kind === "菜单" && layer.readable &&
+      !pending.before.layers.some(old => old.key === layer.key));
+    if (open) after = {...after,openMenuKey:open.key};
     const details = await describeState(pending, after, null, null, false);
     await save(tab, recorder.recording, shot ?? {image:null,metadata:{url:after.url,title:after.title,at:new Date().toISOString()}},
-      {...details, eventId:pending.id, result:details.result.slice(0,145)+" · 未等稳定（后续操作打断）",
-        imageStatus:shot ? "captured" : "missing", snapshot:after.snapshot,heading:after.heading,section:sectionOf(after),kind:"auto"});
+      {...details, eventId:pending.id, result:details.result.slice(0,145)+" · 未等稳定（后续操作打断）"+(uncertain ? " · 可能含下一次按下后的变化" : "")+(shot?.early ? " · 展开早期画面" : ""),
+        imageStatus:shot ? "captured" : "missing", ...(!shot && {imageReason:previews.get(pending.id)?.reason || "下一次操作前未取得可验证的画面"}), snapshot:after.snapshot,heading:after.heading,section:sectionOf(after),kind:"auto"});
     track.lastView=after;
     track.pending=null;
   }
   if (message.type === "auto-interrupt") {
     if (track.pending?.id !== message.id) return;
-    let shot = await screenshot(tab, message.after.url, false, true).catch(()=>null);
-    if (shot) {
-      const check=await chrome.tabs.sendMessage(tabId,{type:"interrupt-verify",token:recorder.token,id:message.id,
-        serial:message.serial,url:message.after.url,snapshot:message.after.snapshot},{documentId:sender.documentId}).catch(()=>null);
-      if (!check?.current) shot=null;
-    }
-    await interrupted(message.after,shot);
-    await writeRecorder(recorder);
+    if (await matchingPreview(message.id, sender, message, message.menu, true)) return;
+    const shot = await screenshot(tab, message.url, false, true).catch(() => null);
+    provisional.set(tabId, { token: recorder.token, documentId: sender.documentId,
+      id: message.id, key: message.key, shot });
+    if (provisional.size > 8) provisional.delete(provisional.keys().next().value);
     return;
   }
   if (message.type === "auto-click") {
-    if (track.pending) await interrupted(message.before,null);
+    const frame = provisional.get(tabId);
+    provisional.delete(tabId);
+    if (track.pending) {
+      const menu = message.before.layers.findLast(layer => layer.kind === "菜单");
+      const preview = await matchingPreview(track.pending.id, sender, message, menu?.key || "", true);
+      let check;
+      if (frame?.shot && frame.id === track.pending.id && frame.key === message.pointerKey
+        && frame.token === recorder.token && frame.documentId === sender.documentId) {
+        check = await chrome.tabs.sendMessage(tabId, {type:"interrupt-verify",token:recorder.token,
+          id:frame.id,key:frame.key,url:message.before.url,capturedAt:frame.shot.capturedAt},
+          {documentId:sender.documentId}).catch(() => null);
+      }
+      await interrupted(message.before, preview || (check?.current ? frame.shot : null), preview ? preview.uncertain : check?.uncertain);
+    }
     track.pending = { id: message.id, at: Date.now(), actions:[message.action],blank:message.blank,
       previousSnapshot:track.lastView?.snapshot, before:message.before };
     await writeRecorder(recorder);
@@ -228,7 +283,8 @@ async function receivePage(message, sender) {
 
   if (track.pending?.id !== message.id || message.after.url !== track.url) return;
   try {
-    const shot = await screenshot(tab, track.url);
+    const preview = message.menu && await matchingPreview(message.id, sender, message, message.menu);
+    const shot = preview || await screenshot(tab, track.url);
     if (!shot) return { retry: true };
     const check = await chrome.tabs.sendMessage(tabId, { type: "recorder-verify", token: recorder.token, id: message.id, menu: message.menu, capturedAt: shot.capturedAt },
       { documentId: sender.documentId });
@@ -277,8 +333,14 @@ async function reopenPage(tabId) {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return false;
+  if (message?.type === "auto-preview" && sender.tab && sender.frameId === 0 && PRODUCT_PAGE.test(sender.url ?? "")) {
+    Promise.resolve(startPreview(message,sender)).then(() => reply({}));
+    return true;
+  }
   if (sender.tab && sender.frameId === 0 && PRODUCT_PAGE.test(sender.url ?? "")
     && ["auto-click", "auto-settled", "auto-interrupt"].includes(message?.type)) {
+    if (message.type === "auto-settled" && message.menu)
+      startPreview({...message, url:message.after.url}, sender);
     void enqueue(() => receivePage(message, sender)).then(result => reply(result ?? {}), () => reply({}));
     return true;
   }
