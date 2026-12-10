@@ -278,6 +278,13 @@ function renderFlow(project, module, flow) {
   else renderReview(flow);
 }
 
+function revealStep(list, index) {
+  const row = list.children[index].getBoundingClientRect();
+  const viewport = list.getBoundingClientRect();
+  if (row.top < viewport.top) list.scrollTop += row.top - viewport.top;
+  else if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom;
+}
+
 function jump(index, focusClass) {
   const { flow } = locate(state, ids);
   const step = flow?.steps[index];
@@ -286,6 +293,7 @@ function jump(index, focusClass) {
   const list = $("step-list");
   list.querySelector('[aria-current="step"]')?.removeAttribute("aria-current");
   list.children[index].querySelector("button").setAttribute("aria-current", "step");
+  revealStep(list, index);
   showStep(flow, step, index);
   if (focusClass) document.querySelector(focusClass)?.focus({ preventScroll: true });
 }
@@ -312,6 +320,7 @@ function renderReview(flow) {
     rows.append(row);
   });
   list.replaceChildren(rows);
+  if (displayedStep?.id !== step.id || displayedStep.index !== index) revealStep(list, index);
   if (displayedStep?.key !== previewKey(flow, step, index)) {
     showStep(flow, step, index);
   }
@@ -330,7 +339,7 @@ function clearPreview() {
 function showStep(flow, step, index) {
   const previousHeight = $("step-view").querySelector(".shot-images")?.getBoundingClientRect().height || 0;
   clearPreview();
-  const preview = { key: previewKey(flow, step, index) };
+  const preview = { id: step.id, index, key: previewKey(flow, step, index) };
   displayedStep = preview;
   const name = step.action || step.title;
   const meta = element("div", "step-head");
