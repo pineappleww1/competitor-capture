@@ -111,7 +111,7 @@
     ].slice(0, 20);
   }
 
-  function capture(mask = true) {
+  function capture(mask = true, fieldHint = "") {
     const started = performance.now();
     const clips = new WeakMap(), visibility = new WeakMap();
     const seen = el => {
@@ -172,7 +172,33 @@
       document,
       ".ant-empty-description,.el-table__empty-text,.arco-empty-description,[data-empty]",
     );
+    const focused = document.activeElement;
+    const focusedField = focused?.matches(controlSelector) && !focused.matches('[type=password]')
+      ? str(fieldLabel(focused)) : "";
+    const menus = [];
+    const optionSelector = '[role=option],[role=menuitem],.ant-select-item-option,.ant-select-dropdown-menu-item,.el-select-dropdown__item,.ivu-select-item,.arco-select-option,li';
+    const panels = nodes(document, '[role=listbox],[role=menu],.ant-select-dropdown,.el-select-dropdown,.ivu-select-dropdown,.arco-select-popup,.dropdown-menu')
+      .filter(panel => !panel.closest("nav,aside,[role=menubar]") && panel.getBoundingClientRect().width > 12);
+    for (const panel of panels) {
+      if (panels.some(parent => parent !== panel && parent.contains(panel))) continue;
+      const options = [];
+      let truncated = false;
+      for (const el of panel.querySelectorAll(optionSelector)) {
+        if (el.querySelector(optionSelector) || !seen(el)) continue;
+        const value = scrub(norm(el.innerText || el.getAttribute("aria-label")),mask);
+        if (!value) continue;
+        if (options.length === 100) { truncated = true; break; }
+        if (value.length > 512) truncated = true;
+        options.push(value.slice(0,512));
+      }
+      if (!options.length) continue;
+      const owner = fields.find(el => [el.getAttribute("aria-controls"),el.getAttribute("aria-owns")].some(ids =>
+        ids?.split(/\s+/).some(id => {const list=document.getElementById(id);return list && (list===panel || panel.contains(list));})));
+      const label = (owner && str(fieldLabel(owner))) || str(panel.getAttribute("aria-label")) || fieldHint || focusedField;
+      menus.push({field:label, options, truncated});
+    }
     const snap = {
+      captureMs: 999999, focusedField, menus,
       breadcrumb: texts(
         document,
         ".ant-breadcrumb-link,.el-breadcrumb__inner,[aria-label*=breadcrumb i] li,[aria-label*=面包屑] li",
@@ -303,8 +329,12 @@
       while (list?.length && bytes() > 10240) list.pop();
     }
     while (bytes() > 10240 && snap.nav) snap.nav = snap.nav.slice(0, Math.max(0, snap.nav.length - 128));
-    const elapsed = performance.now() - started;
-    if (elapsed >= 30) console.debug("竞品影档 · 文字快照耗时", Math.round(elapsed), "ms");
+    for (const menu of menus) {
+      while (menu.options.length && bytes() > 10240) { menu.options.pop(); menu.truncated = true; }
+    }
+    while (menus.length && bytes() > 10240) menus.pop();
+    snap.captureMs = Math.round((performance.now() - started) * 10) / 10;
+    console.debug("竞品影档 · 文字快照耗时", snap.captureMs, "ms");
     return snap;
   }
   globalThis.competitorSnapshot = { capture, fieldLabel, scrub, visibleMessages, isMessage };

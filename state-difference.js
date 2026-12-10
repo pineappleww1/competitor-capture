@@ -91,9 +91,20 @@ export function snapshotChanges(before, after) {
   return {messages,fields,tables,filters,...(from !== to && {tab:{from,to}})};
 }
 
+export function differentPage(from, to) {
+  if (from === to) return false;
+  try {
+    const route = url => url.origin + url.pathname + (/^#!?\//.test(url.hash) ? url.hash.split("?")[0] : "");
+    return route(new URL(from)) !== route(new URL(to));
+  } catch { return true; }
+}
+
 export async function describeState(batch, after, previous, image, incomplete) {
   const before = batch.before;
-  const changes = snapshotChanges(batch.previousSnapshot ?? before.snapshot, after.snapshot);
+  const navigated = differentPage(before.url, after.url);
+  const changes = navigated ? {} : snapshotChanges(batch.previousSnapshot ?? before.snapshot, after.snapshot);
+  const focused = after.snapshot?.focusedField;
+  if (!navigated && focused && focused !== before.snapshot?.focusedField) changes.focusedField = focused;
   if (after.observedMessages?.length) {
     changes.transientMessages = after.observedMessages.filter(msg => !after.snapshot?.messages?.includes(msg));
     changes.messages = [...new Set([...(changes.messages ?? []),...after.observedMessages])];
@@ -109,8 +120,17 @@ export async function describeState(batch, after, previous, image, incomplete) {
   let result;
   if (changes.messages?.length) {
     result = "提示 · " + changes.messages.join("、");
+  } else if (navigated) {
+    result = `跳转 · ${after.heading || after.title || new URL(after.url).pathname}`;
   } else if (newLayer) {
-    result = newLayer.label ? `${newLayer.kind} · ${newLayer.label}` : `显示${newLayer.kind}`;
+    const field = batch.actions.at(-1)?.replace(/^点击\s*/, "").replace(/（下拉）$/, "");
+    const menus = after.snapshot?.menus ?? [];
+    const panel = newLayer.kind === "菜单" && (menus.find(m => m.field === field) || (menus.length === 1 && menus[0]));
+    if (panel?.options.length) {
+      const text = panel.options.join("；");
+      result = text.length <= 130 ? "菜单 · " + text :
+        `菜单 · ${panel.field || "已展开"}（记录 ${panel.options.length} 项，详见文字快照）`;
+    } else result = newLayer.label ? `${newLayer.kind} · ${newLayer.label}` : `显示${newLayer.kind}`;
   } else if (dismissed) {
     result = dismissed.label ? `${dismissed.kind}消失 · ${dismissed.label}` : `${dismissed.kind}消失`;
   } else if (changes.tab?.to) {
@@ -127,6 +147,8 @@ export async function describeState(batch, after, previous, image, incomplete) {
     result = "列表更新 · " + (from.total !== to.total ? `${from.total}→${to.total}` : from.visibleRows !== to.visibleRows ? `可见行 ${from.visibleRows}→${to.visibleRows}` : "首行内容变化");
   } else if (changes.filters?.length) {
     result = "筛选 · " + changes.filters.map(f=>`${f.label}：${f.from.join("、") || "空"}→${f.to.join("、") || "空"}`).join("；");
+  } else if (changes.focusedField) {
+    result = "聚焦 · " + focused;
   } else {
     difference = await compareImages(previous, image).catch(() => ({}));
     if (difference.resized) result = "浏览器视口发生变化";

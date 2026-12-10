@@ -49,3 +49,16 @@ test("a successful return can occur before the last step", () => {
   steps.splice(1,1);
   assert.deepEqual(inspect().map(g=>g.ref),["S0"]);
 });
+
+test("the AI page includes every observed option and its image even after many generic clicks", () => {
+  const steps = Array.from({length:14}, (_,i) => ({
+    ref:"R"+i,url:"https://example.org/new",action:"点击 页面",result:"界面局部变化",image:"img"+i
+  }));
+  const last = steps.at(-1);
+  Object.assign(last,{action:"点击 当前销售阶段（下拉）",result:"菜单 · 初步接洽",
+    snapshot:{menus:[{field:"当前销售阶段",options:["初步接洽 10%","赢单 100%","输单 0%"],truncated:false}]}});
+  const project={modules:[{name:"CRM",flows:[{id:"f",name:"商机",steps}]}]};
+  const [page]=organizePages(project).pages;
+  assert.ok(page.representatives.some(r=>r.ref===last.ref));
+  assert.deepEqual(page.snapshot.menuOptions.map(x=>[x.value,x.refs]),last.snapshot.menus[0].options.map(o=>["当前销售阶段 · "+o,[last.ref]]));
+});

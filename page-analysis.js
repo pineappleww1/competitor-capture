@@ -4,7 +4,7 @@ const actionLabel = action => (action || "").split(" → ").at(-1).replace(/^点
 const isSave = action => /^(?:保存|提交|确认提交|确认保存)(?:$|并|修改|更改|订单|表单)/.test(actionLabel(action).replace(/\s+/g, ""));
 const usable = value => typeof value === "string" && value.trim() && value.length <= 60 && !/https?:|^\/|[?&]\w+=|^（默认）$/.test(value);
 function titleCandidate(page, rank, value) {
-  if (!usable(value)) return;
+  if (!usable(value) || /(?:有限公司|集团公司|股份公司)|^o_\w+$/.test(value)) return;
   const prior = page.titles.get(value);
   if (!prior || rank < prior.rank) page.titles.set(value, { rank, count: 1 });
   else if (prior.rank === rank) prior.count++;
@@ -84,6 +84,7 @@ function newPage(key) {
     inside: 0,
     states: new Map(),
     representatives: new Map(),
+    fieldExamples: new Map(),
     changes: [],
     snapshot: Object.fromEntries(
       [
@@ -99,6 +100,7 @@ function newPage(key) {
         "filters",
         "messages",
         "menus",
+        "menuOptions",
       ].map((k) => [k, new Map()]),
     ),
   };
@@ -127,6 +129,10 @@ function mergeSnapshot(page, step) {
   const add = (key, value) => evidence(data[key], value, step.ref);
   for (const key of ["breadcrumb", "buttons", "messages"]) for (const v of snap[key] ?? []) add(key, v);
   add("nav", snap.nav);
+  for (const menu of snap.menus ?? []) {
+    for (const option of menu.options) add("menuOptions", (menu.field || "下拉选项") + " · " + option);
+    if (menu.truncated) add("menuOptions", (menu.field || "下拉选项") + " · 选项记录已截断，请复核原图");
+  }
   for (const tab of snap.tabs ?? []) add("tabs", tab.label);
   add("dialogs", snap.dialog?.title);
   for (const button of snap.dialog?.buttons ?? []) add("buttons", button);
@@ -195,6 +201,11 @@ export function organizePages(project) {
           }
         }
         const segment = key.split("/").slice(1).filter(v => v && v !== ":id").at(-1);
+        const detail = /\/(?:drawerDetail|detail)(?:\/|$)/i.test(key);
+        if (detail && /(?:资料|详情)$/.test(tab)) titleCandidate(p, 2, tab);
+        if (detail && /(?:公司|集团)/.test(actionLabel(action)))
+          titleCandidate(p, 3, /\/tender\//.test(key) ? "招标项目详情" : "企业详情");
+        if (detail) titleCandidate(p, 4, (usable(flow.name) ? flow.name + " · " : "") + "详情");
         titleCandidate(p, 4, segment);
         titleCandidate(p, 5, step.title);
         if (step.image) p.images.push({ref: step.ref, image: step.image});
@@ -213,6 +224,16 @@ export function organizePages(project) {
         }
         if ([step.changes?.fields, step.changes?.tables, step.changes?.filters].some((list) => list?.length))
           representative(p, step, "字段、列表或筛选值变化", 4);
+        const fieldLabel = actionLabel(action).replace(/（(?:下拉|输入框)）$/, "");
+        const panel = step.snapshot?.menus?.find(m => m.options.length && (m.field === fieldLabel || !m.field));
+        const focused = kind === "聚焦" || step.changes?.focusedField === fieldLabel;
+        if (step.image && (panel || focused || /（下拉）$/.test(action))) {
+          const quality = panel ? (panel.truncated ? 2 : 3) : focused ? 2 : 1;
+          const exampleKey = (panel || menu ? "菜单 " : "控件 ") + fieldLabel;
+          const old = p.fieldExamples.get(exampleKey);
+          if (!old || quality >= old.quality) p.fieldExamples.set(exampleKey,{step,quality,
+            reason:panel || menu ? "展开选项 · " + fieldLabel : "查看输入控件 · " + fieldLabel});
+        }
         if (isSave(action)) representative(p, step, "保存类操作后", 1);
         if (kind === "提示" || /报错|错误|失败/.test(res) || step.changes?.messages?.length)
           representative(p, step, "提示或报错", 0);
@@ -258,6 +279,8 @@ export function organizePages(project) {
   const sorted = [...pages.values()].sort((a, b) => b.steps.length - a.steps.length);
   const ids = new Map(sorted.map((p, i) => [p.key, "P" + String(i + 1).padStart(2, "0")]));
   for (const p of sorted) {
+    for (const {step,reason,quality} of p.fieldExamples.values())
+      representative(p,step,reason,quality >= 2 ? 0.5 : 2.5);
     const ranked = [...p.representatives.values()].sort((a,b) => a.priority - b.priority);
     // One generic change is sufficient when more specific evidence is available.
     const weak = ranked.find(r => r.priority === 5);
@@ -342,7 +365,8 @@ export function pageFiles(project) {
       buttons: "按钮",
       filters: "筛选",
       messages: "提示",
-      menus: "下拉选项",
+      menus: "菜单反馈摘要",
+      menuOptions: "展开的字段与选项",
     };
     for (const [key, items] of Object.entries(p.snapshot))
       if (items.length)

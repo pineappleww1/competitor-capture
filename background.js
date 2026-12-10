@@ -188,7 +188,7 @@ function navigationStep(track, action) {
 // Session storage may reorder object keys. Object key order has no visual meaning.
 function snapshotKey(snapshot) {
   return JSON.stringify(snapshot, (_key,value) => value && typeof value === "object" && !Array.isArray(value)
-    ? Object.fromEntries(Object.keys(value).sort().map(key => [key,value[key]])) : value);
+    ? Object.fromEntries(Object.keys(value).filter(key => key !== "captureMs").sort().map(key => [key,value[key]])) : value);
 }
 
 // Only a confirmed click consumes this provisional frame. Dragging or selecting text
@@ -276,7 +276,7 @@ async function receivePage(message, sender) {
       await interrupted(message.before, preview || (check?.current ? frame.shot : null), preview ? preview.uncertain : check?.uncertain);
     }
     track.pending = { id: message.id, at: Date.now(), actions:[message.action],blank:message.blank,
-      previousSnapshot:track.lastView?.snapshot, before:message.before };
+      previousSnapshot:track.lastView?.url === message.before.url ? track.lastView.snapshot : undefined, before:message.before };
     await writeRecorder(recorder);
     return;
   }

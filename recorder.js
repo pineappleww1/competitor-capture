@@ -121,7 +121,7 @@
     const h1 = [...document.querySelectorAll("h1,[role=heading][aria-level='1']")].find(box);
     const busy = Array.from(document.querySelectorAll(LOADING)).some(node => box(node))
       || Array.prototype.some.call(document.images, img => !img.complete && box(img));
-    return { url: location.href, title: clean(document.title, 160), heading: text(h1), busy, layers, ...(withSnapshot && {snapshot:globalThis.competitorSnapshot.capture(maskContacts)}) };
+    return { url: location.href, title: clean(document.title, 160), heading: text(h1), busy, layers, ...(withSnapshot && {snapshot:globalThis.competitorSnapshot.capture(maskContacts, pending?.field || "")}) };
   }
 
   const tell = message => chrome.runtime.sendMessage({ ...message, token }).catch(() => {});
@@ -265,6 +265,7 @@
     previousMenu = pending?.menu ? { id: pending.id, label: pending.menu, ended: pointer?.at ?? Date.now() } : null;
     void tell({ type: "auto-click", id, action, pointerKey:pointer?.key, blank: !control && !candidates.some(short), before });
     waitFor(id, false, before, Boolean(trigger && !option));
+    pending.field = fieldName || triggerLabel(trigger);
   }
 
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
