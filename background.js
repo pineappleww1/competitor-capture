@@ -1,4 +1,5 @@
-import { changes, locate, readImage, readState, saveCapture } from "./db.js";
+import { workspaceUrl } from "./ui.js";
+import { changes, createRecordingFlow, finishFlow, locate, readImage, readState, saveCapture } from "./db.js";
 import { RECORDER_KEY, readRecorder } from "./recording-state.js";
 import { describeState } from "./state-difference.js";
 
@@ -133,6 +134,7 @@ async function startRecorder(message) {
   if (!tab || tab.id !== message.tabId || !origin(tab.url)) throw new Error("请回到要调研的网页启用自动记录。");
   const state = await readState();
   if (!locate(state, state.recording).flow) throw new Error("请先选择一条正在录制的交互流程。");
+  if (message.flowId && state.recording.flowId !== message.flowId) throw new Error("当前录制流程已切换。");
   const prior = await readRecorder();
   if (prior?.recording.sessionId === state.recording.sessionId && prior.tracks?.[tab.id]) {
     await reopenPage(tab.id);
@@ -242,18 +244,36 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   const extensionPage = sender.url?.split(/[?#]/)[0];
   if (extensionPage !== POPUP && extensionPage !== WORKSPACE) return false;
-  const types = ["capture", "start-auto", "stop-auto", "prepare-finish"];
+  const types = ["create-and-record", "archive-and-open", "capture", "start-auto", "stop-auto", "prepare-finish"];
   if (!types.includes(message?.type)) return false;
   void enqueue(async () => {
     if (message.type === "capture") return capture(message.tabId, message.windowId);
     if (message.type === "start-auto") return startRecorder(message);
     const recorder = await readRecorder();
-    if (message.type === "prepare-finish") {
+    if (message.type === "create-and-record") {
+      const tab = await activeTab(message.windowId);
+      if (tab?.id !== message.tabId || !origin(tab?.url)) throw new Error("请在要调研的网页中新建流程。");
+      if (Object.values(recorder?.tracks ?? {}).some(track => track.pending)) throw new Error("上一步截图正在保存，请稍后再新建流程。");
+      const ids = await createRecordingFlow(message.project, message.module, message.flow);
+      try {
+        await startRecorder({ ...message, flowId: ids.flowId });
+      } catch (error) {
+        return { created: true, error: "流程已创建。自动录制未开启：" + errorText(error) };
+      }
+      return { created: true };
+    }
+    if (message.type === "prepare-finish" || message.type === "archive-and-open") {
       if (recorder?.recording.flowId === message.flowId) {
         if (Object.values(recorder.tracks ?? {}).some(track => track.pending)) {
           throw new Error("还有一次点击正在等待截图，请查看待录制页面，保存后再归档；也可关闭自动记录后归档现有步骤。");
         }
         await stopRecorder(recorder);
+      }
+      if (message.type === "archive-and-open") {
+        const ids = await finishFlow(message.scope);
+        const url = new URL(workspaceUrl(ids));
+        url.searchParams.set("export", "1");
+        await chrome.tabs.create({ url: url.href, windowId: message.windowId });
       }
     } else if (recorder?.tracks?.[message.tabId]) {
       await stopRecorder(recorder);

@@ -1,3 +1,4 @@
+import { setupFlowFields } from "./flow-fields.js";
 import { changes, idsOf, locate, readState, startRecording } from "./db.js";
 import { RECORDER_KEY, readRecorder } from "./recording-state.js";
 import { decorate, element, errorText, getShortcut, setShortcut, showStatus, workspaceUrl } from "./ui.js";
@@ -6,6 +7,8 @@ const $ = id => document.getElementById(id);
 const status = $("popup-status");
 const picker = $("select-form");
 const select = $("flow-select");
+const createForm = $("popup-create");
+const resetFlowFields = setupFlowFields(createForm, () => state.projects);
 let state;
 let busy = false;
 let currentTab;
@@ -24,8 +27,8 @@ async function refresh() {
   state = fresh;
   currentTab = tab;
   const { project, module, flow } = locate(state, state.recording);
-  $("popup-empty").hidden = state.projects.length > 0;
-  $("popup-ready").hidden = state.projects.length === 0;
+  $("popup-empty").hidden = !createForm.hidden || state.projects.length > 0;
+  $("popup-ready").hidden = !createForm.hidden || state.projects.length === 0;
   $("capture").hidden = !flow;
   $("popup-keys").hidden = !flow;
   $("finish-flow").hidden = !flow;
@@ -76,24 +79,67 @@ async function refresh() {
   if (!select.options.length) select.append(element("option", "", "暂无可录制流程"));
 }
 
-async function openWorkspace({ create = false, finish = false } = {}) {
-  const url = new URL(workspaceUrl(state?.recording, finish));
-  if (create) url.searchParams.set("create", "1");
+$("open-workspace").onclick = async () => {
   try {
-    if (finish) {
-      const result = await chrome.runtime.sendMessage({ type: "prepare-finish", flowId: state.recording?.flowId });
-      if (result?.error) throw new Error(result.error);
-    }
-    await chrome.tabs.create({ url: url.href });
+    await chrome.tabs.create({ url: workspaceUrl(state?.recording) });
     window.close();
   } catch (error) {
     showStatus(status, errorText(error), "error");
   }
-}
-
-$("open-workspace").onclick = () => openWorkspace();
-$("create-first").onclick = $("new-from-popup").onclick = () => openWorkspace({ create: true });
-$("finish-flow").onclick = () => openWorkspace({ finish: true });
+};
+$("create-first").onclick = $("new-from-popup").onclick = () => {
+  if (busy || !state) return;
+  resetFlowFields(locate(state, state.recording).project?.name);
+  $("popup-empty").hidden = $("popup-ready").hidden = true;
+  createForm.hidden = false;
+  showStatus(status, "");
+  $("project-name").focus();
+};
+$("cancel-create").onclick = () => {
+  createForm.hidden = true;
+  showStatus(status, "");
+  void reload();
+};
+createForm.onsubmit = async event => {
+  event.preventDefault();
+  if (busy || !currentTab) return;
+  busy = true;
+  $("submit-create").disabled = $("cancel-create").disabled = true;
+  showStatus(status, "正在保存录制起点…");
+  try {
+    const fields = Object.fromEntries(new FormData(createForm));
+    const result = await chrome.runtime.sendMessage({ ...fields, type: "create-and-record", tabId: currentTab.id, windowId: currentTab.windowId });
+    if (result?.created) {
+      createForm.hidden = true;
+      picker.hidden = true;
+    }
+    if (!result?.created || result.error) throw new Error(result?.error || "未能开始录制，请重试。");
+    window.close();
+  } catch (error) {
+    showStatus(status, errorText(error), "error");
+  } finally {
+    busy = false;
+    $("submit-create").disabled = $("cancel-create").disabled = false;
+    void reload();
+  }
+};
+$("finish-flow").onclick = async () => {
+  if (busy || !state?.recording) return;
+  busy = true;
+  $("finish-flow").disabled = true;
+  showStatus(status, "正在归档…");
+  try {
+    const scope = state.recording;
+    const result = await chrome.runtime.sendMessage({ type: "archive-and-open", scope, flowId: scope.flowId, windowId: currentTab.windowId });
+    if (!result?.ok) throw new Error(result?.error || "未能打开归档流程，请查看资料库。");
+    window.close();
+  } catch (error) {
+    showStatus(status, errorText(error), "error");
+  } finally {
+    busy = false;
+    void reload();
+  }
+};
 $("switch-flow").onclick = () => {
   picker.hidden = !picker.hidden;
   if (!picker.hidden) select.focus();

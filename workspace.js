@@ -1,3 +1,4 @@
+import { setupFlowFields } from "./flow-fields.js";
 import {
   addDirectoryItem, changes, changeStepPosition, directoryContents, removeDirectoryItem, insertStep, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
 } from "./db.js";
@@ -568,86 +569,16 @@ async function refresh() {
   render();
 }
 
+const resetFlowFields = setupFlowFields($("create-form"), () => state.projects);
+
 function openCreate(fromEmpty = false) {
   if (!state) return;
   const { project } = locate(state, ids);
-  $("project-name").value = fromEmpty ? "" : project?.name ?? "";
-  $("module-name").value = "";
-  $("custom-names").open = false;
-  $("new-flow-name").value = "";
-  $("project-options").replaceChildren(...state.projects.map(item => {
-    const option = element("option");
-    option.value = item.name;
-    return option;
-  }));
-  closeModuleOptions();
+  resetFlowFields(fromEmpty ? "" : project?.name);
   showStatus($("create-status"), "");
   dialogFocus(createDialog, $("project-name"));
 }
 
-const moduleInput = $("module-name");
-const moduleList = $("module-options");
-
-function closeModuleOptions() {
-  moduleList.hidden = true;
-  moduleInput.setAttribute("aria-expanded", "false");
-  moduleInput.removeAttribute("aria-activedescendant");
-}
-
-function showModuleOptions() {
-  const modules = state?.projects.find(project => project.name === $("project-name").value.trim())?.modules ?? [];
-  const query = moduleInput.value.trim().toLowerCase();
-  const matches = modules.filter(module => module.name.toLowerCase().includes(query));
-  moduleList.replaceChildren(...matches.map((module, index) => {
-    const option = element("li", "", module.name);
-    option.id = `module-option-${index}`;
-    option.setAttribute("role", "option");
-    option.setAttribute("aria-selected", "false");
-    return option;
-  }));
-  moduleInput.removeAttribute("aria-activedescendant");
-  moduleList.hidden = !matches.length;
-  moduleInput.setAttribute("aria-expanded", String(!!matches.length));
-}
-
-function chooseModule(option) {
-  moduleInput.value = option.textContent;
-  closeModuleOptions();
-}
-
-moduleInput.onfocus = moduleInput.onclick = moduleInput.oninput = showModuleOptions;
-moduleInput.onblur = closeModuleOptions;
-moduleList.onmousedown = event => event.preventDefault();
-moduleList.onclick = event => {
-  const option = event.target.closest('[role="option"]');
-  if (option) chooseModule(option);
-};
-moduleInput.onkeydown = event => {
-  if (event.isComposing || event.keyCode === 229) return;
-  if (moduleList.hidden && ["ArrowDown", "ArrowUp"].includes(event.key)) showModuleOptions();
-  if (moduleList.hidden) return;
-  const active = moduleList.querySelector('[aria-selected="true"]');
-  if (event.key === "Escape") {
-    event.preventDefault();
-    closeModuleOptions();
-  } else if (event.key === "Enter" && active) {
-    event.preventDefault();
-    chooseModule(active);
-  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    const next = event.key === "ArrowDown"
-      ? active?.nextElementSibling || moduleList.firstElementChild
-      : active?.previousElementSibling || moduleList.lastElementChild;
-    active?.setAttribute("aria-selected", "false");
-    next.setAttribute("aria-selected", "true");
-    moduleInput.setAttribute("aria-activedescendant", next.id);
-    next.scrollIntoView({ block: "nearest" });
-  }
-};
-$("project-name").oninput = () => {
-  moduleInput.value = "";
-  closeModuleOptions();
-};
 $("start-setup").onclick = () => openCreate(true);
 $("new-flow").onclick = event => showDirectoryMenu(event.currentTarget, {});
 $("new-flow").setAttribute("aria-controls", directoryMenu.id);
@@ -770,6 +701,11 @@ void getShortcut().then(shortcut => setShortcut($("empty-keys"), shortcut)).catc
 async function init() {
   await refresh();
   initialized = true;
+  if (params.has("export") && params.get("flowId") === ids.flowId && locate(state, ids).flow?.completedAt) {
+    revealDirectory(ids);
+    history.replaceState(null, "", workspaceUrl(ids));
+    await archive(ids, false);
+  }
   if (params.has("create") || params.has("finish")) history.replaceState(null, "", workspaceUrl(ids));
   if (params.has("create")) openCreate(!locate(state, ids).flow);
   if (params.has("finish") && params.get("flowId") === ids.flowId) await archive(ids, true);

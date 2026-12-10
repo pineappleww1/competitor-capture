@@ -226,6 +226,8 @@ textarea { resize: vertical; }
 .popup-header .brand { font-size: 1.03rem; }
 .popup-header .icon-button { width: 31px; min-height: 31px; }
 .popup-main { padding: 16px; }
+#popup-create { display: grid; gap: 7px; }
+#popup-create h1 { margin-bottom: 8px; }
 .popup-main h1 { font-size: 1.35rem; line-height: 1.33; letter-spacing: -.015em; overflow-wrap: anywhere; }
 .popup-main p { font-size: .91rem; color: var(--muted); }
 #popup-empty { display: grid; gap: 10px; }

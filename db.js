@@ -196,9 +196,11 @@ export function finishFlow(ids) {
   return changeState(state => {
     const { project, module, flow } = locate(state, ids);
     if (!flow?.steps.length) throw new Error("至少保存一张截图后才能归档。");
+    let archivedModule = module;
     if (!flow.completedAt && flow.autoModule) {
       const inferred = inferNames(flow);
       const target = ensure(project.modules, inferred.module, { flows: [] });
+      archivedModule = target;
       if (target !== module) {
         module.flows.splice(module.flows.indexOf(flow), 1);
         if (!module.flows.length) project.modules.splice(project.modules.indexOf(module), 1);
@@ -210,6 +212,7 @@ export function finishFlow(ids) {
     }
     flow.completedAt ??= new Date().toISOString();
     if (state.recording?.flowId === flow.id) state.recording = null;
+    return idsOf(project, archivedModule, flow);
   });
 }
 

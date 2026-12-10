@@ -53,6 +53,24 @@
         </div>
       </form>
     </section>
+    <form id="popup-create" hidden>
+      <h1>新建交互流程</h1>
+      <label for="project-name">竞品项目</label>
+      <input id="project-name" name="project" maxlength="80" required list="project-options" placeholder="例如 飞书">
+      <datalist id="project-options"></datalist>
+      <label for="module-name">功能模块（选填）</label>
+      <input id="module-name" name="module" maxlength="80" role="combobox" autocomplete="off"
+        aria-autocomplete="list" aria-controls="module-options" aria-expanded="false" placeholder="输入新模块名称，或选择已有模块">
+      <ul id="module-options" role="listbox" aria-label="当前项目的功能模块" hidden></ul>
+      <details id="custom-names"><summary>手动指定流程名称</summary>
+      <label for="new-flow-name">交互流程</label>
+      <input id="new-flow-name" name="flow" maxlength="80" placeholder="例如 新建审批并提交">
+      </details>
+      <div class="popup-actions">
+        <button class="button quiet" type="button" id="cancel-create">返回</button>
+        <button class="button primary" type="submit" id="submit-create">创建并开始录制</button>
+      </div>
+    </form>
     <p class="status" id="popup-status" role="status" aria-live="polite" hidden></p>
   </main>
 </body>
