@@ -192,7 +192,7 @@ async function receivePage(message, sender) {
   if (message.type === "auto-click") {
     const pending = track.pending;
     track.pending = { id: message.id, at: Date.now(), actions: [...(pending?.actions ?? []), message.action].slice(-4),
-      before: pending?.before ?? message.before };
+      previousSnapshot:track.lastView?.snapshot, before: pending?.before ?? message.before };
     await writeRecorder(recorder);
     return;
   }

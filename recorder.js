@@ -153,6 +153,10 @@
 
   function sample() {
     if (!pending || pending.sending || document.hidden) return;
+    const observed = globalThis.competitorSnapshot.visibleMessages(maskContacts);
+    for (const msg of observed) {
+      if (pending.messages.size < 20 && !pending.before?.snapshot?.messages?.includes(msg)) pending.messages.add(msg);
+    }
     const status = readiness(view(false));
     if (!status.ready && !status.timedOut) {
       timer = setTimeout(sample, POLL_MS);
@@ -172,6 +176,7 @@
       }
       candidate.sending = true;
       candidate.menu = menu;
+      after.observedMessages = [...candidate.messages];
       if (menu) after.openMenuKey = menu;
       const reply = await tell({ type: "auto-settled", id: candidate.id, after, timedOut, menu });
       if (pending !== candidate) return;
@@ -184,7 +189,7 @@
   function waitFor(id, navigation, before, expectMenu = false) {
     stopWaiting();
     const started = performance.now();
-    pending = { id, started, lastUrl: location.href, lastBusy: false, navigation, before, expectMenu, sawLoading: false, sending: false };
+    pending = { id, started, messages:new Set(), lastUrl: location.href, lastBusy: false, navigation, before, expectMenu, sawLoading: false, sending: false };
     lastChange = started;
     observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: WATCHED });

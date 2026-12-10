@@ -251,6 +251,7 @@ function checkLibrary(payload) {
       if (string(value.result, 180)) step.result = value.result;
       for (const key of ["heading", "section"]) if (string(value[key], 160)) step[key] = value[key];
       if (value.snapshot && typeof value.snapshot === "object" && encoder.encode(JSON.stringify(value.snapshot)).length <= 10240) step.snapshot = value.snapshot;
+      if (value.changes && typeof value.changes === "object") step.changes = value.changes;
       const focus = validRegion(value.focus);
       if (focus) step.focus = focus;
       return step;
