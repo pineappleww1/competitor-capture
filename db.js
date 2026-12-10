@@ -88,6 +88,46 @@ export const idsOf = (project, module, flow) => ({
   flowId: flow?.id ?? ""
 });
 
+export function addDirectoryItem(parent, name) {
+  name = name.trim();
+  if (!name || name.length > 80) throw new Error("请填写 1–80 字的名称。");
+  return changeState(state => {
+    const { project, module } = locate(state, parent);
+    const items = parent.moduleId ? module?.flows : parent.projectId ? project?.modules : state.projects;
+    if (!items) throw new Error("上级目录已移除，请重新选择。");
+    if (items.some(item => item.name === name)) throw new Error("此目录下已有同名项。");
+    const fields = parent.moduleId ? { steps: [], completedAt: null } : parent.projectId ? { flows: [] } : { modules: [] };
+    const item = ensure(items, name, fields);
+    if (module) return idsOf(project, module, item);
+    return project ? idsOf(project, item) : idsOf(item);
+  });
+}
+
+export function directoryContents(state, scope) {
+  const { project, module, flow } = locate(state, scope);
+  const item = scope.flowId ? flow : scope.moduleId ? module : project;
+  if (!item || (scope.moduleId && module?.id !== scope.moduleId)) throw new Error("目录已变化，请重新选择。");
+  const modules = scope.moduleId ? [module] : project.modules;
+  const flows = flow ? [flow] : modules.flatMap(entry => entry.flows);
+  const steps = flows.flatMap(entry => entry.steps);
+  return { item, flows, steps, modules };
+}
+
+export function removeDirectoryItem(scope, expected) {
+  return changeState((state, images) => {
+    const { item, flows, steps, modules } = directoryContents(state, scope);
+    if (modules.length !== expected.modules || flows.length !== expected.flows || steps.length !== expected.steps) {
+      throw new Error("目录内容已变化，请重新确认要删除的范围。");
+    }
+    const { project, module } = locate(state, scope);
+    const items = scope.flowId ? module.flows : scope.moduleId ? project.modules : state.projects;
+    items.splice(items.indexOf(item), 1);
+    for (const step of steps) images.delete(step.id);
+    if (flows.some(entry => entry.id === state.recording?.flowId)) state.recording = null;
+    if (flows.some(entry => entry.id === state.lastCapture?.flowId)) state.lastCapture = null;
+  }, true);
+}
+
 function uniqueName(flows, base, exceptId) {
   let name = base;
   let serial = 1;

@@ -21,7 +21,7 @@
 
   <div class="layout">
     <aside class="sidebar" aria-label="项目目录">
-      <div class="sidebar-title"><h2>竞品项目</h2><button id="new-flow" class="icon-button" type="button" title="新建流程" aria-label="新建流程"><span data-icon="plus"></span></button></div>
+      <div class="sidebar-title"><h2>竞品项目</h2><button id="new-flow" class="icon-button" type="button" title="新建项目或流程" aria-label="新建项目或流程"><span data-icon="plus"></span></button></div>
       <nav id="tree" class="project-tree" aria-label="项目与流程"></nav>
       <div id="recording-summary" class="sidebar-status" hidden></div>
     </aside>
@@ -64,6 +64,18 @@
       </section>
     </main>
   </div>
+
+  <div id="directory-actions" popover="auto" role="group" aria-label="目录操作"></div>
+  <dialog id="directory-dialog" aria-labelledby="directory-title">
+    <form id="directory-form">
+      <div class="dialog-head"><h2 id="directory-title"></h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
+      <p id="directory-description"></p>
+      <label id="directory-label" for="directory-name">名称</label>
+      <input id="directory-name" name="name" maxlength="80" required>
+      <p class="status" id="directory-status" role="status" hidden></p>
+      <div class="dialog-actions"><button class="button" id="directory-cancel" data-dismiss type="button">取消</button><button class="button primary" id="directory-submit" type="submit">创建</button></div>
+    </form>
+  </dialog>
 
   <dialog id="create-dialog">
     <form id="create-form">

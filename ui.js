@@ -1,6 +1,7 @@
 import { idsOf, locate } from "./db.js";
 
 const paths = {
+  more: '<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>',
   compare: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M12 5v14"/>',
   camera: '<path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -71,6 +72,10 @@ export function workspaceUrl(ids = {}, finish = false) {
 export function defaultSelection(state) {
   const { project, module, flow } = locate(state, state.recording);
   if (flow) return idsOf(project, module, flow);
+  for (const entry of state.projects) {
+    const available = entry.modules.find(item => item.flows.length);
+    if (available) return idsOf(entry, available, available.flows[0]);
+  }
   const first = state.projects[0];
   return idsOf(first, first?.modules[0], first?.modules[0]?.flows[0]);
 }

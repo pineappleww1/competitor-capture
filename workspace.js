@@ -1,5 +1,5 @@
 import {
-  changes, changeStepPosition, insertStep, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
+  addDirectoryItem, changes, changeStepPosition, directoryContents, removeDirectoryItem, insertStep, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
 } from "./db.js";
 import { RECORDER_KEY, cropBounds, readRecorder, regionStyle, stepKind } from "./recording-state.js";
 import { backupLibrary, downloadArchive, exportFlow, restoreLibrary, sequence, sourceUrl } from "./archive.js";
@@ -29,6 +29,9 @@ let autoRecording;
 let displayedStep;
 let activeEditor;
 let insertion;
+let directoryEdit;
+const directoryMenu = $("directory-actions");
+let menuTrigger;
 let busy = false;
 let refreshRequest = 0;
 let initialized = false;
@@ -38,7 +41,7 @@ decorate();
 for (const dismiss of document.querySelectorAll("[data-dismiss]")) {
   dismiss.onclick = () => dismiss.closest("dialog").close();
 }
-for (const dialog of [createDialog, noteDialog]) {
+for (const dialog of [createDialog, noteDialog, $("directory-dialog")]) {
   dialog.addEventListener("cancel", event => {
     if (dialog.querySelector("button[type=submit]").disabled) event.preventDefault();
   });
@@ -73,8 +76,88 @@ async function run(work, progress) {
   }
 }
 
+function openDirectoryForm(scope, removing = false) {
+  const { project, module, flow } = locate(state, scope);
+  const level = removing ? (flow ? "流程" : module ? "模块" : "项目") : (module ? "流程" : project ? "模块" : "项目");
+  const path = [project, module, flow].filter(Boolean).map(item => item.name).join(" / ");
+  const name = $("directory-name");
+  name.value = "";
+  name.disabled = name.hidden = $("directory-label").hidden = removing;
+  $("directory-label").textContent = level + "名称";
+  $("directory-title").textContent = (removing ? "删除" : "新增") + level;
+  $("directory-description").hidden = !path;
+  $("directory-description").textContent = path;
+  const submitButton = $("directory-submit");
+  submitButton.classList.toggle("destructive", removing);
+  submitButton.textContent = removing ? "确认删除" : "创建";
+  directoryEdit = { scope };
+  if (removing) {
+    const { modules, flows, steps } = directoryContents(state, scope);
+    directoryEdit.expected = { modules: modules.length, flows: flows.length, steps: steps.length };
+    const affected = [...(!module ? [modules.length + " 个模块"] : []), ...(!flow ? [flows.length + " 条流程"] : []), steps.length + " 张截图"];
+    const recording = flows.some(item => item.id === state.recording?.flowId) ? "当前录制也将结束。" : "";
+    $("directory-description").textContent = `将从本机资料库删除「${path}」，涉及${affected.join("、")}。${recording}`;
+  }
+  showStatus($("directory-status"), "");
+  dialogFocus($("directory-dialog"), removing ? $("directory-cancel") : name);
+}
+
+function showDirectoryMenu(trigger, scope) {
+  if (busy) return;
+  const wasOpen = directoryMenu.matches(":popover-open") && menuTrigger === trigger;
+  directoryMenu.hidePopover();
+  if (wasOpen) return;
+  menuTrigger = trigger;
+  const { module, flow } = locate(state, scope);
+  directoryMenu.replaceChildren();
+  function action(label, handler, danger = false) {
+    directoryMenu.append(button(label, null, danger ? "directory-action danger" : "directory-action", () => {
+      directoryMenu.hidePopover();
+      handler();
+    }));
+  }
+  if (!scope.projectId) {
+    action("新增项目", () => openDirectoryForm(scope));
+    action("新建流程并录制", () => openCreate());
+  } else {
+    if (flow) {
+      action("添加截图", () => {
+        selectFlow(scope);
+        chooseScreenshot(scope, flow);
+      });
+      action("新增同级流程", () => openDirectoryForm({ ...scope, flowId: "" }));
+    } else {
+      action(module ? "新增流程" : "新增模块", () => openDirectoryForm(scope));
+    }
+    action(flow ? "删除流程" : module ? "删除模块" : "删除项目", () => openDirectoryForm(scope, true), true);
+  }
+  trigger.setAttribute("aria-expanded", "true");
+  directoryMenu.showPopover();
+  const rect = trigger.getBoundingClientRect();
+  const { offsetWidth: width, offsetHeight: height } = directoryMenu;
+  directoryMenu.style.left = Math.max(4, Math.min(innerWidth - width - 4, rect.right - width)) + "px";
+  directoryMenu.style.top = (rect.bottom + height + 6 <= innerHeight ? rect.bottom + 2 : Math.max(4, rect.top - height - 2)) + "px";
+  directoryMenu.firstElementChild.focus();
+}
+
+directoryMenu.addEventListener("beforetoggle", event => {
+  if (event.newState === "closed") menuTrigger?.setAttribute("aria-expanded", "false");
+});
+directoryMenu.onkeydown = event => {
+  if (event.key === "Escape") menuTrigger?.focus();
+};
+function directoryButton(scope, label) {
+  const trigger = button("", "more", "tree-more", () => showDirectoryMenu(trigger, scope));
+  trigger.title = label + "的操作";
+  trigger.setAttribute("aria-label", trigger.title);
+  trigger.setAttribute("aria-controls", directoryMenu.id);
+  trigger.setAttribute("aria-expanded", "false");
+  return trigger;
+}
+
 function renderTree() {
   const tree = $("tree");
+  if (directoryMenu.matches(":popover-open")) directoryMenu.hidePopover();
   tree.replaceChildren();
   if (!state.projects.length) {
     tree.append(element("p", "tree-empty", "创建流程后，项目和模块会出现在这里。"));
@@ -85,17 +168,21 @@ function renderTree() {
     const projectName = element("h3", "tree-project");
     projectName.innerHTML = icon("folder", 17);
     projectName.append(element("span", "", project.name));
-    group.append(projectName);
+    const projectRow = element("div", "directory-row");
+    projectRow.append(projectName, directoryButton(idsOf(project), project.name));
+    group.append(projectRow);
 
     for (const module of project.modules) {
       const moduleName = element("h4", "tree-module");
       moduleName.innerHTML = icon("layers", 15);
       moduleName.append(element("span", "", module.name));
-      group.append(moduleName);
+      const moduleRow = element("div", "directory-row module-row");
+      moduleRow.append(moduleName, directoryButton(idsOf(project, module), module.name));
+      group.append(moduleRow);
 
       const list = element("ul", "tree-flows");
       for (const flow of module.flows) {
-        const row = element("li");
+        const row = element("li", "directory-row flow-row");
         const control = button(flow.name, "flow", "tree-flow", () => {
           showStatus(status, "");
           selectFlow(idsOf(project, module, flow));
@@ -104,7 +191,7 @@ function renderTree() {
         control.title = flow.name;
         if (ids.flowId === flow.id) control.setAttribute("aria-current", "page");
         if (state.recording?.flowId === flow.id) control.append(element("i", "record-dot", ""));
-        row.append(control);
+        row.append(control, directoryButton(idsOf(project, module, flow), flow.name));
         list.append(row);
       }
       group.append(list);
@@ -124,6 +211,11 @@ function renderRecording() {
   words.append(element("span", "muted", "当前录制"), element("strong", "", flow.name));
   control.append(words);
   summary.append(control);
+}
+
+function chooseScreenshot(scope, flow) {
+  insertion = { scope, afterId: flow.steps.some(item => item.id === stepId) ? stepId : null };
+  $("step-file").click();
 }
 
 function renderFlow(project, module, flow) {
@@ -157,10 +249,7 @@ function renderFlow(project, module, flow) {
     complete.dataset.empty = String(!flow.steps.length);
     actions.replaceChildren(toggle, complete);
   }
-  const add = button("添加截图", "plus", "button", () => {
-    insertion = { scope, afterId: flow.steps.some(item => item.id === stepId) ? stepId : null };
-    $("step-file").click();
-  });
+  const add = button("添加截图", "plus", "button", () => chooseScreenshot(scope, flow));
   add.title = "选择图片，插入到当前步骤之后";
   actions.append(add);
   if (flow.completedAt) actions.firstChild.dataset.empty = String(!flow.steps.length);
@@ -433,7 +522,9 @@ function updateModuleOptions() {
 
 $("project-name").oninput = updateModuleOptions;
 $("start-setup").onclick = () => openCreate(true);
-$("new-flow").onclick = () => openCreate();
+$("new-flow").onclick = event => showDirectoryMenu(event.currentTarget, {});
+$("new-flow").setAttribute("aria-controls", directoryMenu.id);
+$("new-flow").setAttribute("aria-expanded", "false");
 
 function submit(form, statusNode, save) {
   form.addEventListener("submit", async event => {
@@ -452,6 +543,21 @@ function submit(form, statusNode, save) {
     }
   });
 }
+
+submit($("directory-form"), $("directory-status"), async data => {
+  const { scope, expected } = directoryEdit;
+  if (expected) await removeDirectoryItem(scope, expected);
+  else {
+    const created = await addDirectoryItem(scope, data.get("name"));
+    if (created.flowId) {
+      ids = created;
+      stepId = "";
+    }
+  }
+  await refresh();
+  history.replaceState(null, "", workspaceUrl(ids));
+  showStatus(status, expected ? "已删除所选目录项。" : "目录项已创建。", "success");
+});
 
 submit($("create-form"), $("create-status"), async data => {
   ids = await createRecordingFlow(data.get("project"), data.get("module"), data.get("flow"));

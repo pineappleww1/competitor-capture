@@ -103,6 +103,21 @@ img { display: block; }
 .tree-flow svg { width: 15px; height: 15px; }
 .tree-flow:hover { background: #e4ebe1; }
 .tree-flow[aria-current] { background: var(--mint); border-color: #c4dbcb; color: var(--green-strong); font-weight: 650; }
+.directory-row { display: flex; align-items: center; gap: 2px; padding-right: 2px; }
+.directory-row > :first-child { min-width: 0; flex: 1; }
+.module-row { margin-top: 8px; }
+.module-row .tree-module { padding-block: 4px; }
+.tree-more { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border: 0; border-radius: 5px; background: transparent; color: var(--muted); }
+.tree-more:hover, .tree-more[aria-expanded="true"] { background: var(--paper); color: var(--green-strong); }
+.flow-row { border: 1px solid transparent; border-radius: 6px; }
+.flow-row:has([aria-current]) { border-color: #c4dbcb; background: var(--mint); }
+.flow-row .tree-flow { border: 0; }
+#directory-actions { position: fixed; inset: auto; margin: 0; min-width: 136px; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--radius); color: var(--ink); background: var(--paper); }
+.directory-action { display: block; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; text-align: left; }
+.directory-action:hover, .directory-action:focus-visible { background: var(--pale); }
+.directory-action.danger { color: var(--error); }
+.directory-action.danger:hover, .directory-action.danger:focus-visible { background: var(--error-fill); }
+.button.destructive { background: var(--error); border-color: var(--error); color: var(--white); }
 .sidebar-status { border-top: 1px solid var(--line); padding: 12px 1px 0; margin-top: 16px; }
 .recording-link { display: flex; align-items: center; border: 0; gap: 10px; background: transparent; width: 100%; text-align: left; padding: 6px 8px; color: var(--green); border-radius: 6px; }
 .recording-link:hover { background: var(--mint); }
