@@ -1,5 +1,5 @@
 import {
-  changes, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
+  changes, changeStepPosition, insertStep, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
 } from "./db.js";
 import { RECORDER_KEY, cropBounds, readRecorder, regionStyle, stepKind } from "./recording-state.js";
 import { backupLibrary, downloadArchive, exportFlow, restoreLibrary, sequence, sourceUrl } from "./archive.js";
@@ -28,6 +28,7 @@ const previewUrls = new Map();
 let autoRecording;
 let displayedStep;
 let activeEditor;
+let insertion;
 let busy = false;
 let refreshRequest = 0;
 let initialized = false;
@@ -156,6 +157,13 @@ function renderFlow(project, module, flow) {
     complete.dataset.empty = String(!flow.steps.length);
     actions.replaceChildren(toggle, complete);
   }
+  const add = button("添加截图", "plus", "button", () => {
+    insertion = { scope, afterId: flow.steps.some(item => item.id === stepId) ? stepId : null };
+    $("step-file").click();
+  });
+  add.title = "选择图片，插入到当前步骤之后";
+  actions.append(add);
+  if (flow.completedAt) actions.firstChild.dataset.empty = String(!flow.steps.length);
   setBusy(busy);
   $("empty-flow").hidden = !!flow.steps.length;
   $("flow-review").hidden = !flow.steps.length;
@@ -193,9 +201,13 @@ function renderReview(flow) {
     row.append(control);
     list.append(row);
   });
-  if (displayedStep?.key !== JSON.stringify([step.id, step.action, step.note, index, flow.steps.length])) {
+  if (displayedStep?.key !== previewKey(flow, step, index)) {
     showStep(flow, step, index);
   }
+}
+
+function previewKey(flow, step, index) {
+  return JSON.stringify([step.id, step.action, step.result, step.note, flow.steps[index - 1]?.id, index, flow.steps.length]);
 }
 
 function clearPreview() {
@@ -206,7 +218,7 @@ function clearPreview() {
 
 function showStep(flow, step, index) {
   clearPreview();
-  const preview = { key: JSON.stringify([step.id, step.action, step.note, index, flow.steps.length]) };
+  const preview = { key: previewKey(flow, step, index) };
   displayedStep = preview;
   const name = step.action || step.title;
   const meta = element("div", "step-head");
@@ -218,12 +230,25 @@ function showStep(flow, step, index) {
   const stepActions = element("div", "step-actions");
   const annotate = button("编辑步骤", "edit", "button", () => {
     activeEditor = { ids: { ...ids }, stepId: step.id };
-    $("action-name").value = step.action;
+    $("action-name").value = step.action || step.title;
+    $("step-result").value = step.result || "";
     $("step-note").value = step.note;
     showStatus($("note-status"), "");
     dialogFocus(noteDialog, $("action-name"));
   });
-  stepActions.append(annotate);
+  const scope = { ...ids };
+  const move = operation => run(async () => {
+    stepId = await changeStepPosition(scope, step.id, operation) || "";
+    await refresh();
+  });
+  const up = button("上移", null, "button", () => move(-1));
+  const down = button("下移", null, "button", () => move(1));
+  up.disabled = index === 0;
+  down.disabled = index === flow.steps.length - 1;
+  const remove = button("删除", null, "button", () => {
+    if (confirm(`删除步骤 ${sequence(index)}「${name}」及其截图？`)) void move("remove");
+  });
+  stepActions.append(annotate, up, down, remove);
 
   const previous = button("", "left", "icon-button step-prev", () => jump(flow, index - 1, ".step-prev:not(:disabled), .step-next:not(:disabled)"));
   const next = button("", "right", "icon-button step-next", () => jump(flow, index + 1, ".step-next:not(:disabled)"));
@@ -370,6 +395,10 @@ async function refresh() {
   const request = ++refreshRequest;
   const [fresh, recorder] = await Promise.all([readState(), readRecorder()]);
   if (request !== refreshRequest) return;
+  const prior = state && locate(state, ids).flow;
+  const incoming = locate(fresh, ids).flow;
+  if (incoming && prior && fresh.recording?.flowId === incoming.id && incoming.steps.length > prior.steps.length
+      && (!stepId || stepId === prior.steps.at(-1)?.id)) stepId = incoming.steps.at(-1).id;
   state = fresh;
   autoRecording = recorder;
   if (!locate(state, ids).flow) ids = defaultSelection(state);
@@ -378,9 +407,10 @@ async function refresh() {
 
 function openCreate(fromEmpty = false) {
   if (!state) return;
-  const { project, module } = locate(state, ids);
+  const { project } = locate(state, ids);
   $("project-name").value = fromEmpty ? "" : project?.name ?? "";
-  $("module-name").value = fromEmpty ? "" : module?.name ?? "";
+  $("module-name").value = "";
+  $("custom-names").open = false;
   $("new-flow-name").value = "";
   $("project-options").replaceChildren(...state.projects.map(item => {
     const option = element("option");
@@ -389,7 +419,7 @@ function openCreate(fromEmpty = false) {
   }));
   updateModuleOptions();
   showStatus($("create-status"), "");
-  dialogFocus(createDialog, $("project-name").value && $("module-name").value ? $("new-flow-name") : $("project-name"));
+  dialogFocus(createDialog, $("project-name"));
 }
 
 function updateModuleOptions() {
@@ -432,9 +462,30 @@ submit($("create-form"), $("create-status"), async data => {
 });
 
 submit($("note-form"), $("note-status"), async data => {
-  await editStep(activeEditor.ids, activeEditor.stepId, data.get("action"), data.get("note"));
+  await editStep(activeEditor.ids, activeEditor.stepId, data.get("action"), data.get("note"), data.get("result"));
   await refresh();
 });
+
+$("step-file").onchange = () => {
+  const file = $("step-file").files[0];
+  const target = insertion;
+  $("step-file").value = "";
+  if (!file || !target) return;
+  void run(async () => {
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error("请选择 PNG、JPEG 或 WebP 图片。");
+    const bitmap = await createImageBitmap(file);
+    let png;
+    try {
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      png = await canvas.convertToBlob({ type: "image/png" });
+    } finally { bitmap.close(); }
+    const id = await insertStep(target.scope, target.afterId, file.name.replace(/\.[^.]+$/, ""), png);
+    if (ids.flowId === target.scope.flowId) stepId = id;
+    await refresh();
+    showStatus(status, "已插入截图。", "success");
+  });
+};
 
 imageDialog.addEventListener("close", () => $("full-image-slot").replaceChildren());
 

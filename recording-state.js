@@ -4,7 +4,7 @@ export async function readRecorder() {
   return (await chrome.storage.session.get(RECORDER_KEY))[RECORDER_KEY] ?? null;
 }
 
-export const stepKind = step => ({ auto: "自动截图", baseline: "起始状态" })[step.kind] ?? "手动截图";
+export const stepKind = step => ({ auto: "自动截图", baseline: "起始状态", imported: "补充截图" })[step.kind] ?? "手动截图";
 
 export function validRegion(region) {
   if (!region || !["x", "y", "w", "h"].every(key => Number.isFinite(region[key]))) return null;

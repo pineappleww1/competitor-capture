@@ -138,8 +138,8 @@
         latestId = null;
         token = message.token;
       }
-      if (message.pendingId && (!latestId || latestId === message.pendingId && !pending)) waitFor(message.pendingId, true);
-      reply({ armed: true });
+      if (message.pendingId && pending?.id !== message.pendingId) waitFor(message.pendingId, true);
+      reply({ armed: true, view: view() });
     } else if (message?.token && message.token === token) {
       if (message.type === "recorder-disarm") {
         stopWaiting();

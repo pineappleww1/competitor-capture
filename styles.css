@@ -277,3 +277,6 @@ textarea { resize: vertical; }
   .shot-images.comparing { grid-template-columns: minmax(0, 1fr); }
   .shot-tools { margin-left: 0; }
 }
+
+#custom-names { margin: 16px 0; }
+#custom-names summary { cursor: pointer; color: var(--muted); }

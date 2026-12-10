@@ -243,12 +243,13 @@ function checkLibrary(payload) {
     ids.add(value.id);
     if (key === "steps") {
       requireValid(string(value.action, 120) && string(value.note, 3000)
-        && string(value.title, 10000) && string(value.url, 1000000) && sourceUrl(value.url)
+        && string(value.title, 10000) && string(value.url, 1000000) && (sourceUrl(value.url) || value.kind === "imported" && value.url === "")
         && timestamp(value.at));
       const { id, action, note, title, url, at } = value;
       const step = { id, action, note, title, url, at };
-      if (["auto", "baseline", "manual"].includes(value.kind)) step.kind = value.kind;
+      if (["auto", "baseline", "manual", "imported"].includes(value.kind)) step.kind = value.kind;
       if (string(value.result, 180)) step.result = value.result;
+      for (const key of ["heading", "section"]) if (string(value[key], 160)) step[key] = value[key];
       const focus = validRegion(value.focus);
       if (focus) step.focus = focus;
       return step;
@@ -258,9 +259,11 @@ function checkLibrary(payload) {
     if (key === "flows") {
       requireValid(value.completedAt === null || timestamp(value.completedAt));
       clean.completedAt = value.completedAt;
+      if (value.autoModule === true) clean.autoModule = true;
+      if (value.autoName === true) clean.autoName = true;
     }
     const children = { projects: "modules", modules: "flows", flows: "steps" }[key];
-    requireValid(Array.isArray(value[children]) && (key !== "flows" || !clean.completedAt || value.steps.length));
+    requireValid(Array.isArray(value[children]));
     clean[children] = value[children].map(child => item(child, children));
     return clean;
   }
@@ -288,6 +291,7 @@ export async function restoreLibrary(file) {
 
   return changeState((state, store) => {
     const existingSteps = new Set(Array.from(allSteps(state.projects), step => step.id));
+    const knownFlows = new Map(state.projects.flatMap(p => p.modules.flatMap(m => m.flows.map(f => [f.id, f]))));
     let added = 0;
     function merge(target, incoming, key) {
       const existing = new Map(target.map(value => [value.id, value]));
@@ -300,13 +304,13 @@ export async function restoreLibrary(file) {
           added++;
         } else {
           const children = { projects: "modules", modules: "flows", flows: "steps" }[key];
-          let current = existing.get(item.id);
+          let current = key === "flows" ? knownFlows.get(item.id) : existing.get(item.id);
           if (!current) {
             current = { ...item, [children]: [] };
             target.push(current);
           }
           merge(current[children], item[children], children);
-          if (children === "steps" && current.steps.length === 0) current.completedAt = null;
+
         }
       }
     }

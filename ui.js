@@ -61,7 +61,7 @@ export function errorText(error) {
 
 export function workspaceUrl(ids = {}, finish = false) {
   const url = new URL(chrome.runtime.getURL("workspace.html"));
-  for (const [key, value] of Object.entries(ids)) {
+  for (const [key, value] of Object.entries(ids ?? {})) {
     if (value && key.endsWith("Id") && key !== "sessionId") url.searchParams.set(key, value);
   }
   if (finish) url.searchParams.set("finish", "1");

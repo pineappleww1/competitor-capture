@@ -16,8 +16,8 @@ decorate();
 
 async function refresh() {
   const turn = ++refreshTurn;
-  const [fresh, auto, [tab]] = await Promise.all([
-    readState(), readRecorder(), chrome.tabs.query({ active: true, currentWindow: true })
+  const [fresh, auto, [tab], crossPage] = await Promise.all([
+    readState(), readRecorder(), chrome.tabs.query({ active: true, currentWindow: true }), chrome.permissions.contains({ origins: ["<all_urls>"] })
   ]);
   if (turn !== refreshTurn) return;
   state = fresh;
@@ -31,7 +31,9 @@ async function refresh() {
   $("finish-flow").disabled = !flow?.steps.length || busy;
   $("capture").disabled = busy;
   const matching = auto?.recording.sessionId === state.recording?.sessionId ? auto : null;
-  activeAuto = Boolean(flow && matching && currentTab?.id === matching.tabId);
+  const track = matching?.tracks?.[currentTab?.id];
+  activeAuto = Boolean(flow && track);
+  $("cross-page").hidden = !flow || crossPage;
   $("auto-recorder").hidden = !flow;
   $("auto-title").textContent = activeAuto ? "正在自动记录点击" : "自动记录点击";
   $("toggle-auto").textContent = activeAuto ? "关闭" : "开启";
@@ -39,7 +41,7 @@ async function refresh() {
   $("toggle-auto").setAttribute("aria-label", activeAuto ? "关闭自动记录点击" : "开启自动记录点击");
   $("toggle-auto").disabled = busy;
   $("auto-help").textContent = activeAuto
-    ? matching.pending ? "正在等待点击后的页面状态…" : "点击后的截图会自动追加到当前流程。"
+    ? track.error || (track.pending ? "正在等待目标页面截图…" : crossPage ? "将跟随本流程中的页面跳转和新标签页。" : "已记录当前页。跨站点或新标签页需要下方授权。")
     : matching ? "自动记录正在另一个标签页运行。" : "记录此标签页点击后的页面状态。";
   $("switch-flow").hidden = !flow;
   if (!flow) picker.hidden = false;
@@ -126,6 +128,20 @@ $("capture").onclick = async () => {
     busy = false;
     $("capture-label").textContent = "手动截图";
     await refresh().catch(error => showStatus(status, errorText(error), "error"));
+  }
+};
+
+$("cross-page").onclick = async () => {
+  try {
+    const granted = await chrome.permissions.request({ origins: ["<all_urls>"] });
+    if (granted && activeAuto) {
+      const result = await chrome.runtime.sendMessage({ type: "start-auto", tabId: currentTab.id, windowId: currentTab.windowId });
+      if (result?.error) throw new Error(result.error);
+    }
+    await refresh();
+    showStatus(status, granted ? "跨页录制已获授权。" : "保留当前页录制。");
+  } catch (error) {
+    showStatus(status, errorText(error), "error");
   }
 };
 

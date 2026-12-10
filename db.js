@@ -76,7 +76,8 @@ export async function changeState(edit, withImages = false) {
 
 export function locate(state, ids) {
   const project = state.projects.find(item => item.id === ids?.projectId);
-  const module = project?.modules.find(item => item.id === ids?.moduleId);
+  const module = project?.modules.find(item => item.flows.some(flow => flow.id === ids?.flowId))
+    ?? project?.modules.find(item => item.id === ids?.moduleId);
   const flow = module?.flows.find(item => item.id === ids?.flowId);
   return { project, module, flow };
 }
@@ -87,22 +88,48 @@ export const idsOf = (project, module, flow) => ({
   flowId: flow?.id ?? ""
 });
 
-export function createRecordingFlow(projectName, moduleName, flowName) {
-  const names = [projectName, moduleName, flowName].map(name => name.trim());
-  if (names.some(name => !name || name.length > 80)) throw new Error("每一级都需要填写 1–80 字的名称。");
+function uniqueName(flows, base, exceptId) {
+  let name = base;
+  let serial = 1;
+  while (flows.some(item => item.id !== exceptId && item.name === name)) {
+    const suffix = ` (${++serial})`;
+    name = base.slice(0, 80 - suffix.length) + suffix;
+  }
+  return name;
+}
 
+function ensure(items, name, fields) {
+  let item = items.find(item => item.name === name);
+  if (!item) {
+    item = { id: crypto.randomUUID(), name, ...fields };
+    items.push(item);
+  }
+  return item;
+}
+
+function inferNames(flow) {
+  const first = flow.steps[0];
+  const last = flow.steps.at(-1);
+  const section = flow.steps.find(step => step.section)?.section;
+  const module = section || first?.heading || first?.title?.split(/\s+[|｜·–—-]\s+/)[0] || "页面调研";
+  const actions = flow.steps.filter(step => step.kind !== "baseline")
+    .map(step => (step.action || step.heading || step.title).replace(/^点击\s+/, "").trim()).filter(Boolean);
+  const start = actions[0] || first?.heading || first?.title || "交互流程";
+  const end = actions.at(-1) || last?.heading;
+  return { module: module.trim().slice(0, 80), flow: end && end !== start
+    ? `${start.slice(0, 34)} → ${end.slice(0, 34)}` : start.slice(0, 80) };
+}
+
+export function createRecordingFlow(projectName, moduleName = "", flowName = "") {
+  const names = [projectName, moduleName, flowName].map(name => (name ?? "").trim());
+  if (!names[0] || names.some(name => name.length > 80)) throw new Error("请填写项目名称，各级名称最多 80 字。");
   return changeState(state => {
-    function ensure(items, name, fields) {
-      const existing = items.find(item => item.name === name);
-      if (existing) return existing;
-      const item = { id: crypto.randomUUID(), name, ...fields };
-      items.push(item);
-      return item;
-    }
     const project = ensure(state.projects, names[0], { modules: [] });
-    const module = ensure(project.modules, names[1], { flows: [] });
-    if (module.flows.some(flow => flow.name === names[2])) throw new Error("此模块已存在同名流程，请换一个名称。");
-    const flow = ensure(module.flows, names[2], { steps: [], completedAt: null });
+    const module = ensure(project.modules, names[1] || "待识别模块", { flows: [] });
+    if (names[2] && module.flows.some(flow => flow.name === names[2])) throw new Error("此模块已存在同名流程。");
+    const flow = { id: crypto.randomUUID(), name: names[2] || uniqueName(module.flows, "待录制流程"),
+      autoModule: !names[1], autoName: !names[2], steps: [], completedAt: null };
+    module.flows.push(flow);
     const ids = idsOf(project, module, flow);
     state.recording = { ...ids, sessionId: crypto.randomUUID() };
     return ids;
@@ -127,8 +154,20 @@ export function pauseRecording(ids) {
 
 export function finishFlow(ids) {
   return changeState(state => {
-    const { flow } = locate(state, ids);
+    const { project, module, flow } = locate(state, ids);
     if (!flow?.steps.length) throw new Error("至少保存一张截图后才能归档。");
+    if (!flow.completedAt && flow.autoModule) {
+      const inferred = inferNames(flow);
+      const target = ensure(project.modules, inferred.module, { flows: [] });
+      if (target !== module) {
+        module.flows.splice(module.flows.indexOf(flow), 1);
+        if (!module.flows.length) project.modules.splice(project.modules.indexOf(module), 1);
+        target.flows.push(flow);
+      }
+      flow.name = uniqueName(target.flows, flow.autoName ? inferred.flow : flow.name, flow.id);
+    } else if (!flow.completedAt && flow.autoName) {
+      flow.name = uniqueName(module.flows, inferNames(flow).flow, flow.id);
+    }
     flow.completedAt ??= new Date().toISOString();
     if (state.recording?.flowId === flow.id) state.recording = null;
   });
@@ -136,24 +175,57 @@ export function finishFlow(ids) {
 
 export function saveCapture(recording, metadata, image) {
   return changeState((state, images) => {
-    const { flow } = locate(state, recording);
+    const { module, flow } = locate(state, recording);
     if (!flow || flow.completedAt || state.recording?.sessionId !== recording.sessionId) {
       throw new Error("录制流程已切换，请在当前流程重新截图。");
     }
     const step = { id: crypto.randomUUID(), action: "", ...metadata, note: "" };
     images.add(image, step.id);
     flow.steps.push(step);
+    if (flow.autoName) flow.name = uniqueName(module.flows, inferNames(flow).flow, flow.id);
     const result = { count: flow.steps.length, flowName: flow.name };
     state.lastCapture = { ...result, at: step.at, flowId: flow.id };
     return result;
   }, true);
 }
 
-export function editStep(ids, stepId, action, note) {
+export function editStep(ids, stepId, action, note, result) {
   return changeState(state => {
     const step = locate(state, ids).flow?.steps.find(item => item.id === stepId);
     if (!step) throw new Error("找不到该步骤。");
     step.action = action.trim().slice(0, 120);
     step.note = note.trim().slice(0, 3000);
+    if (result != null) step.result = result.trim().slice(0, 180);
   });
+}
+
+export function insertStep(ids, afterId, title, image) {
+  return changeState((state, images) => {
+    const { flow } = locate(state, ids);
+    if (!flow) throw new Error("找不到该流程。");
+    const index = afterId ? flow.steps.findIndex(step => step.id === afterId) : flow.steps.length - 1;
+    if (afterId && index < 0) throw new Error("选中的步骤已被移除，请重新选择位置。");
+    const step = { id: crypto.randomUUID(), title: title.slice(0, 120) || "补充截图", at: new Date().toISOString(),
+      url: "", kind: "imported", action: "", note: "" };
+    flow.steps.splice(index + 1, 0, step);
+    images.add(image, step.id);
+    return step.id;
+  }, true);
+}
+
+export function changeStepPosition(ids, stepId, operation) {
+  return changeState((state, images) => {
+    const { flow } = locate(state, ids);
+    const index = flow?.steps.findIndex(step => step.id === stepId) ?? -1;
+    if (index < 0) throw new Error("找不到该步骤。");
+    if (operation === "remove") {
+      flow.steps.splice(index, 1);
+      images.delete(stepId);
+      return flow.steps[Math.min(index, flow.steps.length - 1)]?.id;
+    }
+    const dest = index + operation;
+    if (![-1, 1].includes(operation) || dest < 0 || dest >= flow.steps.length) return stepId;
+    [flow.steps[dest], flow.steps[index]] = [flow.steps[index], flow.steps[dest]];
+    return stepId;
+  }, operation === "remove");
 }

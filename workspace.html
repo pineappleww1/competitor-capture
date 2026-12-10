@@ -31,11 +31,11 @@
         <div class="starter-content">
           <div class="starter-icon" data-icon="camera" data-size="28"></div>
           <h1>新建一条交互流程</h1>
-          <p>选定竞品项目和功能模块，把调研时遇到的页面、弹窗、提交结果依次截下来。</p>
+          <p>填好竞品项目名称，把调研时遇到的页面、弹窗、提交结果依次截下来。</p>
           <button class="button primary" id="start-setup" type="button"><span data-icon="plus"></span>新建流程</button>
         </div>
         <div class="starter-guide" aria-label="使用步骤">
-          <div><span class="guide-icon" data-icon="folder"></span><strong>选择归档位置</strong><span>竞品项目 / 功能模块 / 流程</span></div>
+          <div><span class="guide-icon" data-icon="folder"></span><strong>填写项目名称</strong><span>竞品项目 / 功能模块 / 流程</span></div>
           <div><span class="guide-icon" data-icon="camera"></span><strong>逐步截图</strong><span>从起始状态一直记录到操作结果</span></div>
           <div><span class="guide-icon" data-icon="archive"></span><strong>完成并归档</strong><span>下载编号截图和离线回放页</span></div>
         </div>
@@ -68,25 +68,30 @@
   <dialog id="create-dialog">
     <form id="create-form">
       <div class="dialog-head"><h2>新建交互流程</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
-      <p>选择已存在的项目和模块，或输入新名称。</p>
+      <p>只需填写竞品项目。流程按录到的步骤命名，归档时自动识别功能模块。</p>
       <label for="project-name">竞品项目</label>
       <input id="project-name" name="project" maxlength="80" required list="project-options" placeholder="例如 飞书">
       <datalist id="project-options"></datalist>
+      <details id="custom-names"><summary>手动指定模块或流程名称</summary>
       <label for="module-name">功能模块</label>
-      <input id="module-name" name="module" maxlength="80" required list="module-options" placeholder="例如 审批管理">
+      <input id="module-name" name="module" maxlength="80" list="module-options" placeholder="例如 审批管理">
       <datalist id="module-options"></datalist>
       <label for="new-flow-name">交互流程</label>
-      <input id="new-flow-name" name="flow" maxlength="80" required placeholder="例如 新建审批并提交">
+      <input id="new-flow-name" name="flow" maxlength="80" placeholder="例如 新建审批并提交">
+      </details>
       <p class="status" id="create-status" role="status" hidden></p>
       <div class="dialog-actions"><button class="button" type="button" data-dismiss>取消</button><button class="button primary" type="submit">创建并开始录制</button></div>
     </form>
   </dialog>
 
+  <input id="step-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
   <dialog id="note-dialog">
     <form id="note-form">
       <div class="dialog-head"><h2>编辑步骤</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
       <label for="action-name">操作或页面状态</label>
       <input id="action-name" name="action" maxlength="120" placeholder="例如 点击保存，出现成功提示">
+      <label for="step-result">页面反馈</label>
+      <input id="step-result" name="result" maxlength="180" placeholder="例如 已打开审批详情">
       <label for="step-note">观察笔记</label>
       <textarea id="step-note" name="note" maxlength="3000" rows="5" placeholder="记录值得分析的交互细节"></textarea>
       <p class="status" id="note-status" role="status" hidden></p>

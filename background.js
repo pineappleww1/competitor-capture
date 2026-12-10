@@ -29,7 +29,7 @@ async function badge(tabId, text, title, color = "#096153") {
 
 async function idleBadge(tabId) {
   const recorder = await readRecorder();
-  if (recorder?.tabId === tabId) await badge(tabId, "REC", "竞品影档 · 自动记录点击中");
+  if (recorder?.tracks?.[tabId]) await badge(tabId, "REC", "竞品影档 · 自动记录点击中");
   else await badge(tabId, "", "竞品影档");
 }
 
@@ -99,21 +99,28 @@ async function capture(tabId, windowId) {
 const writeRecorder = recorder => chrome.storage.session.set({ [RECORDER_KEY]: recorder });
 const toPage = (tabId, message) => chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
 
-async function stopRecorder(recorder, message) {
-  if (!recorder) return;
-  await writeRecorder(null);
-  clearTimeout(badgeTimers.get(recorder.tabId));
-  badgeTimers.delete(recorder.tabId);
-  void toPage(recorder.tabId, { type: "recorder-disarm", token: recorder.token }).catch(() => {});
-  if (message) await notify(recorder.tabId, "!", `竞品影档 · ${message}`, "#9b3d30");
-  else await idleBadge(recorder.tabId);
+async function disarm(tabId, token) {
+  clearTimeout(badgeTimers.get(tabId));
+  badgeTimers.delete(tabId);
+  await toPage(tabId, { type: "recorder-disarm", token }).catch(() => {});
+  await badge(tabId, "", "竞品影档");
 }
 
-async function armRecorder(recorder, navigated = false) {
-  await chrome.scripting.executeScript({ target: { tabId: recorder.tabId }, files: ["recorder.js"] });
-  const pendingId = navigated ? recorder.pending?.id : undefined;
-  const reply = await toPage(recorder.tabId, { type: "recorder-arm", token: recorder.token, pendingId });
+async function stopRecorder(recorder) {
+  if (!recorder) return;
+  await writeRecorder(null);
+  await Promise.all(Object.keys(recorder.tracks ?? { [recorder.tabId]: {} })
+    .map(id => disarm(Number(id), recorder.token)));
+}
+
+async function armRecorder(recorder, tabId) {
+  const track = recorder.tracks[tabId];
+  const [injection] = await chrome.scripting.executeScript({ target: { tabId }, files: ["recorder.js"] });
+  track.documentId = injection.documentId;
+  const reply = await chrome.tabs.sendMessage(tabId, { type: "recorder-arm", token: recorder.token, pendingId: track.pending?.id },
+    { documentId: injection.documentId });
   if (!reply?.armed) throw new Error("无法连接当前网页，请刷新页面后重试。");
+  return reply.view;
 }
 
 async function startRecorder(message) {
@@ -122,20 +129,23 @@ async function startRecorder(message) {
   const state = await readState();
   if (!locate(state, state.recording).flow) throw new Error("请先选择一条正在录制的交互流程。");
   const prior = await readRecorder();
-  if (prior?.tabId === tab.id && prior.recording.sessionId === state.recording.sessionId && prior.origin === origin(tab.url)) {
-    await armRecorder(prior, true);
+  if (prior?.recording.sessionId === state.recording.sessionId && prior.tracks?.[tab.id]) {
+    await reopenPage(tab.id);
     return { auto: true };
   }
-  if (prior?.pending && Date.now() - prior.pending.at < 60000) {
-    throw new Error("原标签页仍有截图待保存，请先回到原标签页。");
+  if (Object.values(prior?.tracks ?? {}).some(track => track.pending)) {
+    throw new Error("原流程有截图待保存，请回到录制页或先关闭自动记录。");
   }
-  const recorder = { tabId: tab.id, origin: origin(tab.url), recording: state.recording, token: crypto.randomUUID(), pending: null };
-  const first = await screenshot(tab);
-  if (!first) throw new Error("页面仍在加载，请打开页面后重试。");
+  const track = { url: tab.url, pending: null };
+  const recorder = { tracks: { [tab.id]: track }, recording: state.recording, token: crypto.randomUUID() };
   await stopRecorder(prior);
   try {
-    await armRecorder(recorder);
-    await save(tab, state.recording, first, { kind: "baseline", action: "自动录制起点", result: "开始记录时的页面状态" });
+    const view = await armRecorder(recorder, tab.id);
+    const first = await screenshot(tab);
+    if (!first) throw new Error("页面仍在加载，请打开页面后重试。");
+    track.lastView = view;
+    await save(tab, state.recording, first, { kind: "baseline", heading: view.heading,
+      section: sectionOf(view), action: "自动录制起点", result: "开始记录时的页面状态" });
     await writeRecorder(recorder);
     return { auto: true };
   } catch (error) {
@@ -144,10 +154,18 @@ async function startRecorder(message) {
   }
 }
 
+const sectionOf = view => view.layers.find(layer => layer.kind === "已选")?.label || "";
+
+function navigationStep(track, action) {
+  return { id: crypto.randomUUID(), at: Date.now(), actions: [action],
+    before: track.lastView ?? { url: track.url, title: "", heading: "", layers: [] } };
+}
+
 async function receivePage(message, sender) {
   const recorder = await readRecorder();
-  if (!recorder || recorder.tabId !== sender.tab.id || recorder.token !== message.token
-    || recorder.origin !== origin(sender.url)) return;
+  const tabId = sender.tab.id;
+  const track = recorder?.tracks?.[tabId];
+  if (!track || recorder.token !== message.token || sender.documentId !== track.documentId) return;
   const state = await readState();
   if (state.recording?.sessionId !== recorder.recording.sessionId) {
     await stopRecorder(recorder);
@@ -155,50 +173,57 @@ async function receivePage(message, sender) {
   }
 
   if (message.type === "auto-click") {
-    const pending = Date.now() - recorder.pending?.at < 15000 ? recorder.pending : null;
-    const actions = [...(pending?.actions ?? []), message.action].slice(-4);
-    recorder.pending = { id: message.id, at: Date.now(), actions, before: pending?.before ?? message.before };
+    const pending = track.pending;
+    track.pending = { id: message.id, at: Date.now(), actions: [...(pending?.actions ?? []), message.action].slice(-4),
+      before: pending?.before ?? message.before };
     await writeRecorder(recorder);
     return;
   }
 
-  if (recorder.pending?.id !== message.id || origin(message.after.url) !== recorder.origin) return;
-  if (Date.now() - recorder.pending.at > 60000) {
-    await writeRecorder({ ...recorder, pending: null });
-    return;
-  }
-
+  if (track.pending?.id !== message.id || message.after.url !== track.url) return;
   try {
-    const tab = await chrome.tabs.get(recorder.tabId);
-    const shot = await screenshot(tab, message.after.url);
-    if (!shot) return;
-    const check = await toPage(tab.id, { type: "recorder-verify", token: recorder.token, id: message.id });
+    const tab = await chrome.tabs.get(tabId);
+    const shot = await screenshot(tab, track.url);
+    if (!shot) return; // Completion or activation retries the pending step.
+    const check = await chrome.tabs.sendMessage(tabId, { type: "recorder-verify", token: recorder.token, id: message.id },
+      { documentId: sender.documentId });
     if (!check?.current || check.url !== shot.metadata.url) return;
     const last = locate(state, recorder.recording).flow?.steps.at(-1);
     const previous = last ? await readImage(last.id) : null;
-    const details = await describeState(recorder.pending, message.after, previous, shot.image, message.timedOut);
-    await save(tab, recorder.recording, shot, { ...details, kind: "auto" });
-    await writeRecorder({ ...recorder, pending: null });
+    const details = await describeState(track.pending, message.after, previous, shot.image, message.timedOut);
+    await save(tab, recorder.recording, shot, { ...details, heading: message.after.heading,
+      section: sectionOf(message.after), kind: "auto" });
+    track.lastView = message.after;
+    track.pending = null;
+    track.error = "";
+    await writeRecorder(recorder);
   } catch (error) {
-    const tab = await chrome.tabs.get(recorder.tabId).catch(() => null);
-    if (tab?.status === "loading") return;
-    await writeRecorder({ ...recorder, pending: null });
-    void notify(recorder.tabId, "!", `竞品影档 · ${errorText(error)}`, "#9b3d30");
+    track.error = errorText(error);
+    await writeRecorder(recorder);
+    await notify(tabId, "!", track.error, "#9b3d30");
   }
 }
 
 async function reopenPage(tabId) {
   const recorder = await readRecorder();
-  if (tabId !== recorder?.tabId) return;
+  const track = recorder?.tracks?.[tabId];
+  if (!track) return;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (origin(tab?.url) !== recorder.origin) {
-    await stopRecorder(recorder, "站点已切换，请在新网页重新开启自动记录。");
-    return;
-  }
+  if (!tab || tab.status === "loading") return;
   try {
-    await armRecorder(recorder, true);
-  } catch {
-    await stopRecorder(recorder, "无法重新连接页面，请在扩展中开启自动记录。");
+    if (!origin(tab.url)) throw new Error("此页尚无截图权限。请在目标网页打开插件并允许跨页记录。");
+    if (tab.url !== track.url) {
+      track.pending ??= navigationStep(track, "页面跳转");
+      track.url = tab.url;
+    }
+    await armRecorder(recorder, tabId);
+    track.error = "";
+    await writeRecorder(recorder);
+    await idleBadge(tabId);
+  } catch (error) {
+    track.error = errorText(error);
+    await writeRecorder(recorder);
+    await notify(tabId, "!", track.error, "#9b3d30");
   }
 }
 
@@ -219,12 +244,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const recorder = await readRecorder();
     if (message.type === "prepare-finish") {
       if (recorder?.recording.flowId === message.flowId) {
-        if (recorder.pending && Date.now() - recorder.pending.at < 60000) {
-          throw new Error("还有一次点击正在等待截图，请回到原标签页，保存后再归档。");
+        if (Object.values(recorder.tracks ?? {}).some(track => track.pending)) {
+          throw new Error("还有一次点击正在等待截图，请查看待录制页面，保存后再归档；也可关闭自动记录后归档现有步骤。");
         }
         await stopRecorder(recorder);
       }
-    } else if (recorder?.tabId === message.tabId) {
+    } else if (recorder?.tracks?.[message.tabId]) {
       await stopRecorder(recorder);
     }
     return { ok: true };
@@ -241,8 +266,37 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 });
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void enqueue(() => reopenPage(tabId)).catch(() => {});
+});
+
+function navigated(event) {
+  if (event.frameId !== 0 || !origin(event.url)) return;
   void enqueue(async () => {
-    if ((await readRecorder())?.pending) await reopenPage(tabId);
+    const recorder = await readRecorder();
+    const track = recorder?.tracks?.[event.tabId];
+    if (!track || (event.url === track.url && event.documentId === track.documentId)) return;
+    track.pending ??= navigationStep(track, "页面跳转");
+    track.url = event.url;
+    track.documentId = event.documentId;
+    await writeRecorder(recorder);
+    await reopenPage(event.tabId);
+  }).catch(() => {});
+}
+
+chrome.webNavigation.onCommitted.addListener(navigated);
+chrome.webNavigation.onHistoryStateUpdated.addListener(navigated);
+chrome.webNavigation.onReferenceFragmentUpdated.addListener(navigated);
+
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId, url }) => {
+  if (!origin(url) && url !== "about:blank" && url !== "") return;
+  void enqueue(async () => {
+    const recorder = await readRecorder();
+    const parent = recorder?.tracks?.[sourceTabId];
+    if (!parent || recorder.tracks[tabId]) return;
+    recorder.tracks[tabId] = { url, pending: parent.pending ?? navigationStep(parent, "打开新页面") };
+    parent.pending = null;
+    await writeRecorder(recorder);
+    await reopenPage(tabId);
   }).catch(() => {});
 });
 
@@ -251,7 +305,9 @@ chrome.tabs.onRemoved.addListener(tabId => {
   badgeTimers.delete(tabId);
   void enqueue(async () => {
     const recorder = await readRecorder();
-    if (recorder?.tabId === tabId) await stopRecorder(recorder);
+    if (!recorder?.tracks?.[tabId]) return;
+    delete recorder.tracks[tabId];
+    await writeRecorder(Object.keys(recorder.tracks).length ? recorder : null);
   }).catch(() => {});
 });
 
