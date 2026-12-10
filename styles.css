@@ -310,5 +310,18 @@ textarea { resize: vertical; }
   .shot-tools { margin-left: 0; }
 }
 
+#module-options {
+  list-style: none;
+  max-height: 10rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 4px;
+  background: var(--white);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+#module-options li { padding: 6px 8px; border-radius: 4px; overflow-wrap: anywhere; cursor: pointer; }
+#module-options li:hover, #module-options [aria-selected="true"] { background: var(--mint); }
 #custom-names { margin: 16px 0; }
 #custom-names summary { cursor: pointer; color: var(--muted); }
