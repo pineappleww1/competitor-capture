@@ -7,7 +7,7 @@ const POPUP = chrome.runtime.getURL("popup.html");
 const WORKSPACE = chrome.runtime.getURL("workspace.html");
 const badgeTimers = new Map();
 let operations = Promise.resolve();
-let lastAttempt = -Infinity;
+const captureAttempts = [];
 
 function enqueue(work) {
   const next = operations.then(work);
@@ -54,20 +54,24 @@ const errorText = error => /[a-zA-Z]{3}/.test(error?.message ?? "")
   ? "截图失败，请回到原网页并重新打开插件授权，或使用快捷键手动补拍。"
   : error?.message || "截图失败，请重试。";
 
-async function screenshot(tab, expectedUrl = tab.url) {
-  const wait = lastAttempt + 550 - performance.now();
+async function screenshot(tab, expectedUrl = tab.url, reserveNext = false) {
+  // Leave one capture available for a dropdown immediately after recording starts.
+  const oldest = reserveNext ? captureAttempts.at(-1) : captureAttempts.length === 2 ? captureAttempts[0] : null;
+  const wait = oldest == null ? 0 : oldest + 1050 - performance.now();
   if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
   const current = await activeTab(tab.windowId);
   if (current?.id !== tab.id || current.url !== expectedUrl || current.status === "loading") return null;
 
-  lastAttempt = performance.now();
+  if (captureAttempts.length === 2) captureAttempts.shift();
+  captureAttempts.push(performance.now());
   const at = new Date().toISOString();
   const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+  const capturedAt = Date.now();
   const after = await activeTab(tab.windowId);
   if (after?.id !== tab.id || after.url !== expectedUrl || after.status === "loading") return null;
 
   return {
-    image: await (await fetch(dataUrl)).blob(),
+    capturedAt, image: await (await fetch(dataUrl)).blob(),
     metadata: { at, title: (after.title || new URL(after.url).hostname).slice(0, 10000), url: after.url }
   };
 }
@@ -142,7 +146,7 @@ async function startRecorder(message) {
   await stopRecorder(prior);
   try {
     const view = await armRecorder(recorder, tab.id);
-    const first = await screenshot(tab);
+    const first = await screenshot(tab, tab.url, true);
     if (!first) throw new Error("页面仍在加载，请打开页面后重试。");
     track.lastView = view;
     await save(tab, state.recording, first, { kind: "baseline", heading: view.heading,
@@ -186,7 +190,7 @@ async function receivePage(message, sender) {
     const tab = await chrome.tabs.get(tabId);
     const shot = await screenshot(tab, track.url);
     if (!shot) return { retry: true };
-    const check = await chrome.tabs.sendMessage(tabId, { type: "recorder-verify", token: recorder.token, id: message.id },
+    const check = await chrome.tabs.sendMessage(tabId, { type: "recorder-verify", token: recorder.token, id: message.id, menu: message.menu, capturedAt: shot.capturedAt },
       { documentId: sender.documentId });
     if (!check?.current || check.url !== shot.metadata.url) return;
     if (!check.settled) return { retry: true };

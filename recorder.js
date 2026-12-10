@@ -3,10 +3,13 @@
   globalThis.competitorCaptureRecorder = true;
 
   const CONTROL = 'button,a[href],summary,label,input,select,textarea,[tabindex],[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[role="checkbox"],[role="switch"]';
+  const MENU = '[role="menu"],[role="listbox"],[popover]:popover-open,.ant-select-dropdown,.ant-dropdown-menu,.el-select-dropdown,.el-dropdown-menu,.ivu-select-dropdown,.arco-select-popup,.dropdown-menu';
+  const TRIGGER = '[role="combobox"],[aria-haspopup="menu"],[aria-haspopup="listbox"],.ant-select,.el-select,.ivu-select,.arco-select';
+  const OPTION = '[role="option"],[role="menuitem"],.ant-select-item-option,.el-select-dropdown__item,.ivu-select-item,.arco-select-option';
   const LAYERS = [
     ['提示', '[role="alert"],[role="status"],[aria-live="assertive"],[data-sonner-toast]'],
     ['弹窗', 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]'],
-    ['菜单', '[role="menu"],[role="listbox"],[popover]:popover-open'],
+    ['菜单', MENU],
     ['已选', '[role="tab"][aria-selected="true"],[aria-current="page"]']
   ];
   const WATCHED = "class style hidden open aria-hidden aria-expanded aria-selected aria-current aria-busy data-state data-loading aria-label aria-valuenow".split(" ");
@@ -28,6 +31,8 @@
   let timer;
   let lastChange;
   let serial = 0;
+  let down;
+  let previousMenu;
 
   const clean = (value, limit = 82) => (value ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
   function text(node, fallback = "") {
@@ -58,6 +63,9 @@
       for (const node of document.querySelectorAll(selector)) {
         const bounds = box(node);
         if (!bounds) continue;
+        // Some select components expose a tiny ARIA list beside the painted options.
+        if (kind === "菜单" && (bounds.w * innerWidth < 12 || bounds.h * innerHeight < 12
+          || Number(getComputedStyle(node).opacity) < 0.85)) continue;
         const heading = node.querySelector("h1,h2,h3,[role=heading]");
         const label = text(heading) || text(node);
         if (!label && (kind === "提示" || kind === "已选")) continue;
@@ -78,7 +86,13 @@
     if (mutations.some(({ target }) => {
       const node = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
       return node && !node.closest("style,script,head") && (node === document.body || box(node));
-    })) lastChange = performance.now();
+    })) {
+      lastChange = performance.now();
+      if (!pending.sending && !document.hidden) {
+        clearTimeout(timer);
+        timer = setTimeout(sample, 0);
+      }
+    }
   });
 
   function stopWaiting() {
@@ -98,12 +112,16 @@
     const newLayers = prior ? after.layers.filter(item => !prior.layers.some(
       layer => layer.kind === item.kind && layer.label === item.label
     )) : [];
+    const menu = !pending.navigation && prior && after.url === prior.url && newLayers.find(
+      layer => layer.kind === "菜单" && layer.label
+    );
+    if (menu && !after.busy) return { ready: true, menu: menu.label };
     const promptOnly = newLayers.length > 0 && newLayers.every(layer => layer.kind === "提示")
       && !after.layers.some(layer => layer.kind === "弹窗")
       && !pending.navigation && after.url === prior.url && after.heading === prior.heading && !pending.sawLoading;
     pending.sawLoading ||= after.busy;
     const quiet = now - lastChange >= (promptOnly ? 150 : SETTLE_MS);
-    const ready = !after.busy && quiet && elapsed >= Math.max(minimumWait, promptOnly ? 350 : 2000);
+    const ready = !after.busy && quiet && elapsed >= Math.max(minimumWait, promptOnly ? 350 : pending.expectMenu ? 6000 : 2000);
     return { ready, timedOut: !after.busy && !ready && now - (pending.lastBusyAt ?? pending.started) >= MAX_UNSTABLE_MS };
   }
 
@@ -121,13 +139,14 @@
       candidate.sending = false;
       if (document.hidden) return;
       const after = view();
-      const { ready, timedOut } = readiness(after);
+      const { ready, timedOut, menu } = readiness(after);
       if (!ready && !timedOut) {
         timer = setTimeout(sample, POLL_MS);
         return;
       }
       candidate.sending = true;
-      const reply = await tell({ type: "auto-settled", id: candidate.id, after, timedOut });
+      candidate.menu = menu;
+      const reply = await tell({ type: "auto-settled", id: candidate.id, after, timedOut, menu });
       if (pending !== candidate) return;
       if (!reply?.retry) return stopWaiting();
       candidate.sending = false;
@@ -135,28 +154,33 @@
     }));
   }
 
-  function waitFor(id, navigation, before) {
+  function waitFor(id, navigation, before, expectMenu = false) {
     stopWaiting();
     const started = performance.now();
-    pending = { id, started, lastUrl: location.href, lastBusy: false, navigation, before, sawLoading: false, sending: false };
+    pending = { id, started, lastUrl: location.href, lastBusy: false, navigation, before, expectMenu, sawLoading: false, sending: false };
     lastChange = started;
     observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: WATCHED });
-    timer = setTimeout(sample, 105);
+    timer = setTimeout(sample, 0);
   }
 
   function clicked(event) {
     if (!token || !event.isTrusted || event.button !== 0 || document.hidden) return;
     const original = event.composedPath().find(node => node instanceof Element);
     if (!original) return;
-    const control = original.closest(CONTROL);
+    const pointer = down && (down.node === original || down.node.contains(original) || original.contains(down.node)) ? down : null;
+    down = null;
+    const trigger = original.closest(TRIGGER);
+    const option = original.closest(OPTION);
+    const control = option || trigger || original.closest(CONTROL);
     const region = original.closest("main,nav,aside,header,footer");
-    const label = text(control ?? original)
+    const label = text(option) || (trigger && text(trigger)) || text(control ?? original) || text(original)
       || (region?.matches("nav") ? "导航区" : "页面");
     const id = `${performance.timeOrigin}-${++serial}`;
-    const before = view();
+    const before = pointer?.before ?? view();
+    previousMenu = pending?.menu ? { id: pending.id, label: pending.menu, ended: pointer?.at ?? Date.now() } : null;
     void tell({ type: "auto-click", id, action: `点击 ${label}`, before });
-    waitFor(id, false, before);
+    waitFor(id, false, before, Boolean(trigger && !option));
   }
 
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
@@ -176,13 +200,23 @@
       }
       if (message.type === "recorder-verify") {
         const current = pending?.id === message.id;
+        if (!current && message.menu && previousMenu?.id === message.id && previousMenu.label === message.menu
+          && message.capturedAt < previousMenu.ended) {
+          reply({ current: true, settled: true, url: location.href });
+          return false;
+        }
         const status = current && !document.hidden && readiness(view());
-        reply({ current, settled: Boolean(status?.ready || status?.timedOut), url: location.href });
+        reply({ current, settled: Boolean((status?.ready || status?.timedOut) && (!message.menu || status.menu === message.menu)), url: location.href });
       }
     }
     return false;
   });
 
+  window.addEventListener("pointerdown", event => {
+    if (!token || !event.isTrusted || event.button !== 0 || document.hidden) return;
+    const node = event.composedPath().find(item => item instanceof Element);
+    down = node ? { node, at: Date.now(), before: view() } : null;
+  }, { capture: true, passive: true });
   window.addEventListener("click", clicked, { capture: true, passive: true });
   window.addEventListener("pagehide", stopWaiting);
   chrome.storage.onChanged.addListener((changes, area) => {
