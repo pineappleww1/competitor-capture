@@ -312,7 +312,7 @@ textarea { resize: vertical; }
   .shot-tools { margin-left: 0; }
 }
 
-#module-options {
+.flow-options {
   list-style: none;
   max-height: 10rem;
   overflow-y: auto;
@@ -323,7 +323,7 @@ textarea { resize: vertical; }
   border: 1px solid var(--line-strong);
   border-radius: 6px;
 }
-#module-options li { padding: 6px 8px; border-radius: 4px; overflow-wrap: anywhere; cursor: pointer; }
-#module-options li:hover, #module-options [aria-selected="true"] { background: var(--mint); }
+.flow-options li { padding: 6px 8px; border-radius: 4px; overflow-wrap: anywhere; cursor: pointer; }
+.flow-options li:hover, .flow-options [aria-selected="true"] { background: var(--mint); }
 #custom-names { margin: 16px 0; }
 #custom-names summary { cursor: pointer; color: var(--muted); }

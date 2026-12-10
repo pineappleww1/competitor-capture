@@ -1,80 +1,84 @@
 import { element } from "./ui.js";
 
-export function setupFlowFields(form, getProjects) {
-  const $ = id => form.querySelector("#" + id);
-  const moduleInput = $("module-name");
-  const moduleList = $("module-options");
-
-  function closeModuleOptions() {
-    moduleList.hidden = true;
-    moduleInput.setAttribute("aria-expanded", "false");
-    moduleInput.removeAttribute("aria-activedescendant");
+function setupCombobox(input, list, getOptions, onChange) {
+  function close() {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
   }
 
-  function showModuleOptions() {
-    const modules = getProjects().find(project => project.name === $("project-name").value.trim())?.modules ?? [];
-    const query = moduleInput.value.trim().toLowerCase();
-    const matches = modules.filter(module => module.name.toLowerCase().includes(query));
-    moduleList.replaceChildren(...matches.map((module, index) => {
-      const option = element("li", "", module.name);
-      option.id = `module-option-${index}`;
+  function show() {
+    const query = input.value.trim().toLowerCase();
+    const matches = getOptions().filter(item => item.name.toLowerCase().includes(query));
+    list.replaceChildren(...matches.map((item, index) => {
+      const option = element("li", "", item.name);
+      option.id = `${list.id}-${index}`;
       option.setAttribute("role", "option");
       option.setAttribute("aria-selected", "false");
       return option;
     }));
-    moduleInput.removeAttribute("aria-activedescendant");
-    moduleList.hidden = !matches.length;
-    moduleInput.setAttribute("aria-expanded", String(!!matches.length));
+    input.removeAttribute("aria-activedescendant");
+    list.hidden = !matches.length;
+    input.setAttribute("aria-expanded", String(!!matches.length));
   }
 
-  function chooseModule(option) {
-    moduleInput.value = option.textContent;
-    closeModuleOptions();
+  function choose(option) {
+    if (input.value !== option.textContent) {
+      input.value = option.textContent;
+      onChange?.();
+    }
+    close();
   }
 
-  moduleInput.onfocus = moduleInput.onclick = moduleInput.oninput = showModuleOptions;
-  moduleInput.onblur = closeModuleOptions;
-  moduleList.onmousedown = event => event.preventDefault();
-  moduleList.onclick = event => {
-    const option = event.target.closest('[role="option"]');
-    if (option) chooseModule(option);
+  input.onfocus = input.onclick = show;
+  input.oninput = () => {
+    onChange?.();
+    show();
   };
-  moduleInput.onkeydown = event => {
+  input.onblur = close;
+  list.onmousedown = event => event.preventDefault();
+  list.onclick = event => {
+    const option = event.target.closest('[role="option"]');
+    if (option) choose(option);
+  };
+  input.onkeydown = event => {
     if (event.isComposing || event.keyCode === 229) return;
-    if (moduleList.hidden && ["ArrowDown", "ArrowUp"].includes(event.key)) showModuleOptions();
-    if (moduleList.hidden) return;
-    const active = moduleList.querySelector('[aria-selected="true"]');
+    if (list.hidden && ["ArrowDown", "ArrowUp"].includes(event.key)) show();
+    if (list.hidden) return;
+    const active = list.querySelector('[aria-selected="true"]');
     if (event.key === "Escape") {
       event.preventDefault();
-      closeModuleOptions();
+      close();
     } else if (event.key === "Enter" && active) {
       event.preventDefault();
-      chooseModule(active);
+      choose(active);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const next = event.key === "ArrowDown"
-        ? active?.nextElementSibling || moduleList.firstElementChild
-        : active?.previousElementSibling || moduleList.lastElementChild;
+        ? active?.nextElementSibling || list.firstElementChild
+        : active?.previousElementSibling || list.lastElementChild;
       active?.setAttribute("aria-selected", "false");
       next.setAttribute("aria-selected", "true");
-      moduleInput.setAttribute("aria-activedescendant", next.id);
+      input.setAttribute("aria-activedescendant", next.id);
       next.scrollIntoView({ block: "nearest" });
     }
   };
-  $("project-name").oninput = () => {
-    moduleInput.value = "";
-    closeModuleOptions();
-  };
-  return function resetFields(projectName = "") {
-    $("project-name").value = projectName;
-    $("module-name").value = "";
-    $("custom-names").open = false;
-    $("new-flow-name").value = "";
-    $("project-options").replaceChildren(...getProjects().map(item => {
-      const option = element("option");
-      option.value = item.name;
-      return option;
-    }));
-    closeModuleOptions();
+  return close;
+}
+
+export function setupFlowFields(form, getProjects) {
+  const project = form.elements.project;
+  const module = form.elements.module;
+  const closeModules = setupCombobox(module, form.querySelector("#module-options"), () =>
+    getProjects().find(item => item.name === project.value.trim())?.modules ?? []);
+  const closeProjects = setupCombobox(project, form.querySelector("#project-options"), getProjects, () => {
+    module.value = "";
+    closeModules();
+  });
+  return () => {
+    form.reset();
+    form.querySelector("#custom-names").open = false;
+    closeProjects();
+    closeModules();
   };
 }

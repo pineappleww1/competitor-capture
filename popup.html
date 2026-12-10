@@ -56,12 +56,13 @@
     <form id="popup-create" hidden>
       <h1>新建交互流程</h1>
       <label for="project-name">竞品项目</label>
-      <input id="project-name" name="project" maxlength="80" required list="project-options" placeholder="例如 飞书">
-      <datalist id="project-options"></datalist>
+      <input id="project-name" name="project" maxlength="80" required role="combobox" autocomplete="off"
+        aria-autocomplete="list" aria-controls="project-options" aria-expanded="false" placeholder="输入新项目名称，或选择已有项目">
+      <ul id="project-options" class="flow-options" role="listbox" aria-label="已有竞品项目" hidden></ul>
       <label for="module-name">功能模块（选填）</label>
       <input id="module-name" name="module" maxlength="80" role="combobox" autocomplete="off"
         aria-autocomplete="list" aria-controls="module-options" aria-expanded="false" placeholder="输入新模块名称，或选择已有模块">
-      <ul id="module-options" role="listbox" aria-label="当前项目的功能模块" hidden></ul>
+      <ul id="module-options" class="flow-options" role="listbox" aria-label="当前项目的功能模块" hidden></ul>
       <details id="custom-names"><summary>手动指定流程名称</summary>
       <label for="new-flow-name">交互流程</label>
       <input id="new-flow-name" name="flow" maxlength="80" placeholder="例如 新建审批并提交">

@@ -571,15 +571,14 @@ async function refresh() {
 
 const resetFlowFields = setupFlowFields($("create-form"), () => state.projects);
 
-function openCreate(fromEmpty = false) {
+function openCreate() {
   if (!state) return;
-  const { project } = locate(state, ids);
-  resetFlowFields(fromEmpty ? "" : project?.name);
+  resetFlowFields();
   showStatus($("create-status"), "");
   dialogFocus(createDialog, $("project-name"));
 }
 
-$("start-setup").onclick = () => openCreate(true);
+$("start-setup").onclick = () => openCreate();
 $("new-flow").onclick = event => showDirectoryMenu(event.currentTarget, {});
 $("new-flow").setAttribute("aria-controls", directoryMenu.id);
 $("new-flow").setAttribute("aria-expanded", "false");
@@ -707,7 +706,7 @@ async function init() {
     await archive(ids, false);
   }
   if (params.has("create") || params.has("finish")) history.replaceState(null, "", workspaceUrl(ids));
-  if (params.has("create")) openCreate(!locate(state, ids).flow);
+  if (params.has("create")) openCreate();
   if (params.has("finish") && params.get("flowId") === ids.flowId) await archive(ids, true);
 }
 void init().catch(error => showStatus(status, errorText(error), "error"));

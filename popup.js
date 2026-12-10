@@ -89,7 +89,7 @@ $("open-workspace").onclick = async () => {
 };
 $("create-first").onclick = $("new-from-popup").onclick = () => {
   if (busy || !state) return;
-  resetFlowFields(locate(state, state.recording).project?.name);
+  resetFlowFields();
   $("popup-empty").hidden = $("popup-ready").hidden = true;
   createForm.hidden = false;
   showStatus(status, "");
