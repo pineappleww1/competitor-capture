@@ -1,3 +1,4 @@
+import { exportProject } from "./project-export.js";
 import { setupFlowFields } from "./flow-fields.js";
 import {
   addDirectoryItem, changes, changeStepPosition, directoryContents, removeDirectoryItem, insertStep, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
@@ -132,6 +133,12 @@ function showDirectoryMenu(trigger, scope) {
       action("新增同级流程", () => openDirectoryForm({ ...scope, flowId: "" }));
     } else {
       action(module ? "新增流程" : "新增模块", () => openDirectoryForm(scope));
+      if (!module) action("导出整个项目", () => run(async () => {
+        const { project } = locate(await readState(), scope);
+        if (!project) throw new Error("项目已移除，请重新选择。");
+        await downloadArchive(await exportProject(project));
+        showStatus(status, `项目已导出 · ${project.name}`, "success");
+      }, "正在整理项目截图和 AI 分析资料…"));
     }
     action(flow ? "删除流程" : module ? "删除模块" : "删除项目", () => openDirectoryForm(scope, true), true);
   }

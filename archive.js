@@ -120,7 +120,7 @@ async function readZip(file) {
 }
 
 export const sequence = index => String(index + 1).padStart(3, "0");
-const safePart = value => {
+export const safePart = value => {
   const clean = Array.from(value.normalize("NFC")
     .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/g, " ")
     .replace(/\s+/g, " ").replace(/^[. ]+|[. ]+$/g, "")).slice(0, 50).join("").trimEnd();
@@ -168,7 +168,7 @@ nav{padding:6px 0 24px}li{padding:3px 0}header{margin-bottom:24px}
 <nav aria-label="步骤目录"><ol>${index}</ol></nav>${nodes}</main></body></html>`;
 }
 
-async function requireImage(id) {
+export async function requireImage(id) {
   const image = await readImage(id);
   if (!image) throw new Error("找不到一张原图，导出已停止。");
   return image;
