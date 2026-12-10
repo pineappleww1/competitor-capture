@@ -16,8 +16,9 @@ decorate();
 
 async function refresh() {
   const turn = ++refreshTurn;
-  const [fresh, auto, [tab], crossPage] = await Promise.all([
-    readState(), readRecorder(), chrome.tabs.query({ active: true, currentWindow: true }), chrome.permissions.contains({ origins: ["<all_urls>"] })
+  const [fresh, auto, [tab], crossPage, settings] = await Promise.all([
+    readState(), readRecorder(), chrome.tabs.query({ active: true, currentWindow: true }), chrome.permissions.contains({ origins: ["<all_urls>"] }),
+    chrome.storage.local.get({ captureMinimumWait: 0 })
   ]);
   if (turn !== refreshTurn) return;
   state = fresh;
@@ -35,13 +36,15 @@ async function refresh() {
   activeAuto = Boolean(flow && track);
   $("cross-page").hidden = !flow || crossPage;
   $("auto-recorder").hidden = !flow;
+  $("capture-wait").hidden = !flow;
+  $("capture-wait-select").value = String(settings.captureMinimumWait);
   $("auto-title").textContent = activeAuto ? "正在自动记录点击" : "自动记录点击";
   $("toggle-auto").textContent = activeAuto ? "关闭" : "开启";
   $("toggle-auto").setAttribute("aria-pressed", String(activeAuto));
   $("toggle-auto").setAttribute("aria-label", activeAuto ? "关闭自动记录点击" : "开启自动记录点击");
   $("toggle-auto").disabled = busy;
   $("auto-help").textContent = activeAuto
-    ? track.error || (track.pending ? "正在等待目标页面截图…" : crossPage ? "将跟随本流程中的页面跳转和新标签页。" : "已记录当前页。跨站点或新标签页需要下方授权。")
+    ? track.error || (track.pending ? "正在等待页面加载并稳定，可手动补拍。" : crossPage ? "将跟随本流程中的页面跳转和新标签页。" : "已记录当前页。跨站点或新标签页需要下方授权。")
     : matching ? "自动记录正在另一个标签页运行。" : "记录此标签页点击后的页面状态。";
   $("switch-flow").hidden = !flow;
   if (!flow) picker.hidden = false;
@@ -131,6 +134,15 @@ $("capture").onclick = async () => {
   }
 };
 
+$("capture-wait-select").onchange = async event => {
+  try {
+    await chrome.storage.local.set({ captureMinimumWait: Number(event.target.value) });
+  } catch (error) {
+    showStatus(status, errorText(error), "error");
+    await refresh();
+  }
+};
+
 $("cross-page").onclick = async () => {
   try {
     const granted = await chrome.permissions.request({ origins: ["<all_urls>"] });
@@ -172,7 +184,7 @@ $("toggle-auto").onclick = async () => {
 const reload = () => refresh().catch(error => showStatus(status, errorText(error), "error"));
 changes.onmessage = reload;
 chrome.storage.onChanged.addListener((updates, area) => {
-  if (area === "session" && RECORDER_KEY in updates) void reload();
+  if ((area === "session" && RECORDER_KEY in updates) || (area === "local" && "captureMinimumWait" in updates)) void reload();
 });
 void getShortcut().then(shortcut => setShortcut($("popup-keys"), shortcut)).catch(() => {});
 void reload();

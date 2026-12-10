@@ -117,7 +117,8 @@ async function armRecorder(recorder, tabId) {
   const track = recorder.tracks[tabId];
   const [injection] = await chrome.scripting.executeScript({ target: { tabId }, files: ["recorder.js"] });
   track.documentId = injection.documentId;
-  const reply = await chrome.tabs.sendMessage(tabId, { type: "recorder-arm", token: recorder.token, pendingId: track.pending?.id },
+  const { captureMinimumWait } = await chrome.storage.local.get({ captureMinimumWait: 0 });
+  const reply = await chrome.tabs.sendMessage(tabId, { type: "recorder-arm", minimumWait: captureMinimumWait, token: recorder.token, pendingId: track.pending?.id },
     { documentId: injection.documentId });
   if (!reply?.armed) throw new Error("无法连接当前网页，请刷新页面后重试。");
   return reply.view;
@@ -184,10 +185,11 @@ async function receivePage(message, sender) {
   try {
     const tab = await chrome.tabs.get(tabId);
     const shot = await screenshot(tab, track.url);
-    if (!shot) return; // Completion or activation retries the pending step.
+    if (!shot) return { retry: true };
     const check = await chrome.tabs.sendMessage(tabId, { type: "recorder-verify", token: recorder.token, id: message.id },
       { documentId: sender.documentId });
     if (!check?.current || check.url !== shot.metadata.url) return;
+    if (!check.settled) return { retry: true };
     const last = locate(state, recorder.recording).flow?.steps.at(-1);
     const previous = last ? await readImage(last.id) : null;
     const details = await describeState(track.pending, message.after, previous, shot.image, message.timedOut);
@@ -231,7 +233,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return false;
   if (sender.tab && sender.frameId === 0 && PRODUCT_PAGE.test(sender.url ?? "")
     && ["auto-click", "auto-settled"].includes(message?.type)) {
-    void enqueue(() => receivePage(message, sender)).then(() => reply({}), () => reply({}));
+    void enqueue(() => receivePage(message, sender)).then(result => reply(result ?? {}), () => reply({}));
     return true;
   }
   const extensionPage = sender.url?.split(/[?#]/)[0];

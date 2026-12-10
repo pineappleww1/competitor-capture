@@ -9,10 +9,22 @@
     ['菜单', '[role="menu"],[role="listbox"],[popover]:popover-open'],
     ['已选', '[role="tab"][aria-selected="true"],[aria-current="page"]']
   ];
-  const WATCHED = "class style hidden open aria-hidden aria-expanded aria-selected aria-current aria-busy data-state".split(" ");
+  const WATCHED = "class style hidden open aria-hidden aria-expanded aria-selected aria-current aria-busy data-state data-loading aria-label aria-valuenow".split(" ");
+  const LOADING = [
+    '[aria-busy="true"]', '[data-loading="true"]', '[data-state="loading"]',
+    '[aria-label="加载中"]', '[aria-label="loading" i]', 'progress:not([value])',
+    '[role="progressbar"]:not([aria-valuenow])', '.loading', '.loader', '.spinner', '.skeleton',
+    '.loading-spinner', '.loading-dots', '.ant-spin-spinning', '.ant-spin-dot', '.ant-skeleton',
+    '.el-loading-mask', '.el-loading-spinner', '.el-skeleton', '.ivu-spin', '.van-loading',
+    '.arco-spin-icon', '.arco-skeleton', '.n-spin', '.v-progress-circular--indeterminate'
+  ].join(",");
+  const POLL_MS = 150;
+  const SETTLE_MS = 750;
+  const MAX_UNSTABLE_MS = 18000;
+  const normalizeWait = value => [3000, 6000].includes(value) ? value : 0;
+  let minimumWait = 0;
   let token;
   let pending;
-  let latestId;
   let timer;
   let lastChange;
   let serial = 0;
@@ -55,7 +67,8 @@
       if (layers.length >= 16) break;
     }
     const h1 = [...document.querySelectorAll("h1,[role=heading][aria-level='1']")].find(box);
-    const busy = [...document.querySelectorAll('[aria-busy="true"],[role="progressbar"]')].slice(0, 12).some(box);
+    const busy = Array.from(document.querySelectorAll(LOADING)).some(node => box(node))
+      || Array.prototype.some.call(document.images, img => !img.complete && box(img));
     return { url: location.href, title: clean(document.title, 160), heading: text(h1), busy, layers };
   }
 
@@ -74,42 +87,58 @@
     pending = null;
   }
 
-  function sample() {
-    if (!pending || document.hidden) return;
+  function readiness(after) {
     const now = performance.now();
-    const after = view();
     if (after.url !== pending.lastUrl || after.busy !== pending.lastBusy) lastChange = now;
     pending.lastUrl = after.url;
     pending.lastBusy = after.busy;
+    if (after.busy) pending.lastBusyAt = now;
     const elapsed = now - pending.started;
     const prior = pending.before;
-    const newLayer = prior && after.layers.find(item => !prior.layers.some(
+    const newLayers = prior ? after.layers.filter(item => !prior.layers.some(
       layer => layer.kind === item.kind && layer.label === item.label
-    ));
-    const prompt = newLayer?.kind === "提示";
-    const surfaced = pending.navigation || newLayer || (prior && (after.heading !== prior.heading || after.url !== prior.url));
-    const quiet = now - lastChange >= (prompt ? 100 : 280);
-    const ready = elapsed >= (prompt ? 260 : surfaced ? 420 : 1200) && quiet && !after.busy;
-    const timedOut = elapsed >= 4100;
-    if (!ready && !timedOut) {
-      timer = setTimeout(sample, 95);
+    )) : [];
+    const promptOnly = newLayers.length > 0 && newLayers.every(layer => layer.kind === "提示")
+      && !after.layers.some(layer => layer.kind === "弹窗")
+      && !pending.navigation && after.url === prior.url && after.heading === prior.heading && !pending.sawLoading;
+    pending.sawLoading ||= after.busy;
+    const quiet = now - lastChange >= (promptOnly ? 150 : SETTLE_MS);
+    const ready = !after.busy && quiet && elapsed >= Math.max(minimumWait, promptOnly ? 350 : 2000);
+    return { ready, timedOut: !after.busy && !ready && now - (pending.lastBusyAt ?? pending.started) >= MAX_UNSTABLE_MS };
+  }
+
+  function sample() {
+    if (!pending || pending.sending || document.hidden) return;
+    const status = readiness(view());
+    if (!status.ready && !status.timedOut) {
+      timer = setTimeout(sample, POLL_MS);
       return;
     }
-    const { id } = pending;
-    stopWaiting();
-    // The second frame follows the paint driven by the final DOM update.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (latestId === id && !document.hidden && token) {
-        void tell({ type: "auto-settled", id, after: view(), timedOut: !ready });
+    const candidate = pending;
+    candidate.sending = true;
+    requestAnimationFrame(() => requestAnimationFrame(async () => {
+      if (pending !== candidate) return;
+      candidate.sending = false;
+      if (document.hidden) return;
+      const after = view();
+      const { ready, timedOut } = readiness(after);
+      if (!ready && !timedOut) {
+        timer = setTimeout(sample, POLL_MS);
+        return;
       }
+      candidate.sending = true;
+      const reply = await tell({ type: "auto-settled", id: candidate.id, after, timedOut });
+      if (pending !== candidate) return;
+      if (!reply?.retry) return stopWaiting();
+      candidate.sending = false;
+      timer = setTimeout(sample, POLL_MS);
     }));
   }
 
   function waitFor(id, navigation, before) {
     stopWaiting();
     const started = performance.now();
-    latestId = id;
-    pending = { id, started, lastUrl: location.href, lastBusy: false, navigation, before };
+    pending = { id, started, lastUrl: location.href, lastBusy: false, navigation, before, sawLoading: false, sending: false };
     lastChange = started;
     observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: WATCHED });
@@ -133,9 +162,9 @@
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return false;
     if (message?.type === "recorder-arm") {
+      minimumWait = normalizeWait(message.minimumWait);
       if (token !== message.token) {
         stopWaiting();
-        latestId = null;
         token = message.token;
       }
       if (message.pendingId && pending?.id !== message.pendingId) waitFor(message.pendingId, true);
@@ -143,16 +172,22 @@
     } else if (message?.token && message.token === token) {
       if (message.type === "recorder-disarm") {
         stopWaiting();
-        latestId = null;
         token = null;
       }
-      if (message.type === "recorder-verify") reply({ current: latestId === message.id, url: location.href });
+      if (message.type === "recorder-verify") {
+        const current = pending?.id === message.id;
+        const status = current && !document.hidden && readiness(view());
+        reply({ current, settled: Boolean(status?.ready || status?.timedOut), url: location.href });
+      }
     }
     return false;
   });
 
   window.addEventListener("click", clicked, { capture: true, passive: true });
   window.addEventListener("pagehide", stopWaiting);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.captureMinimumWait) minimumWait = normalizeWait(changes.captureMinimumWait.newValue);
+  });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && pending) {
       clearTimeout(timer);
