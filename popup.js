@@ -27,6 +27,9 @@ async function refresh() {
   state = fresh;
   currentTab = tab;
   const { project, module, flow } = locate(state, state.recording);
+  $("ui-pick").hidden = !createForm.hidden;
+  $("sample-projects").replaceChildren(...state.projects.map(p => new Option(p.name,p.name)));
+  if (!$("sample-project").value) $("sample-project").value = project?.name || state.projects[0]?.name || "";
   $("popup-empty").hidden = !createForm.hidden || state.projects.length > 0;
   $("popup-ready").hidden = !createForm.hidden || state.projects.length === 0;
   $("capture").hidden = !flow;
@@ -80,6 +83,13 @@ async function refresh() {
   if (!select.options.length) select.append(element("option", "", "暂无可录制流程"));
 }
 
+$("pick-component").onclick = async () => {
+  try {
+    const response = await chrome.runtime.sendMessage({type:"arm-picker",projectName:$("sample-project").value.trim(),tabId:currentTab.id,windowId:currentTab.windowId});
+    if (!response?.ok) throw new Error(response?.error || "无法在此网页采集。");
+    window.close();
+  } catch (err) { showStatus(status,errorText(err),"error"); }
+};
 $("open-workspace").onclick = async () => {
   try {
     await chrome.tabs.create({ url: workspaceUrl(state?.recording) });
@@ -91,6 +101,7 @@ $("open-workspace").onclick = async () => {
 $("create-first").onclick = $("new-from-popup").onclick = () => {
   if (busy || !state) return;
   resetFlowFields();
+  $("ui-pick").hidden = true;
   $("popup-empty").hidden = $("popup-ready").hidden = true;
   createForm.hidden = false;
   showStatus(status, "");

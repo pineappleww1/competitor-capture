@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>我的组件库 · 竞品影档</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="components.css"><script src="select-component.js" defer></script><script src="components.js" type="module"></script></head>
+<body class="workbench"><header class="topbar"><div class="brand"><img src="icons/48.png" width="34" alt=""><span>我的组件库</span></div><a class="button" href="workspace.html">返回资料库</a></header>
+<div class="component-layout"><nav class="catalog" aria-label="组件目录"><h2>已入库</h2><div id="library"></div><h2>待确认样本</h2><div id="pending"></div></nav>
+<main><p id="empty">在调研网页打开竞品影档，选择「采集 UI 组件」，点开下拉框并保存样本。</p>
+<article id="detail" hidden><p id="source"></p><h1 id="title"></h1><div class="pair">
+<section><h2>网页原样</h2><img id="capture" alt="采集时的下拉框"><details><summary>采集到的选项</summary><ol id="options"></ol></details></section>
+<section><h2>组件预览</h2><p id="description"></p><research-select id="preview" hidden></research-select><p id="chosen" aria-live="polite"></p>
+<div id="generate"><button id="local" class="button primary">用本机 AI 生成</button>
+<details id="external"><summary>使用 Claude 或其他 AI</summary><p>复制字段、选项和样式给 AI，将返回的 JSON 粘贴到这里。</p>
+<button class="button" id="copy">复制生成指令</button><label for="model-result">AI 返回的 JSON</label><textarea rows="6" id="model-result"></textarea><button class="button" id="import">生成预览</button></details></div>
+<button class="button primary" id="confirm" hidden>确认并加入组件库</button>
+<button class="button" id="export" hidden>导出可调用组件</button></section></div></article><p id="status" role="status" aria-live="polite"></p></main></div>
+</body></html>

@@ -1,3 +1,4 @@
+import { readState } from "./db.js";
 import { differentPage } from "./state-difference.js";
 import { addAIImages, pageFiles } from "./page-analysis.js";
 import { createZip, requireImage, safePart, sequence } from "./archive.js";
@@ -133,6 +134,12 @@ export async function exportProject(project) {
   }
   index.push("", `共 ${modules.length} 个模块、${stepCount} 个步骤、${imageCount} 份流程内去重后的原图文件。`);
   const manifest = { format: "competitor-capture-project", version: 2, exportedAt: new Date().toISOString(), project: { ...project, modules } };
+  const samples = ((await readState()).uiSamples || []).filter(s => s.projectId === project.id);
+  if (samples.length) {
+    manifest.project.uiSamples = samples;
+    files.push({path:"UI样本/样本清单.json",data:JSON.stringify(samples,null,2)});
+    for (const sample of samples) files.push({path:"UI样本/"+sample.id+".png",data:await requireImage(sample.id)});
+  }
   files.push(...pageFiles(manifest.project));
   files.push({ path: "project.json", data: JSON.stringify(manifest, null, 2) },
     { path: "项目索引.md", data: index.join("\n") }, { path: "闭环梳理.md", data: closure.join("\n") },

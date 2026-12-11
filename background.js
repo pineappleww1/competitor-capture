@@ -1,3 +1,4 @@
+import { armPicker, saveSample } from "./component-capture.js";
 import { workspaceUrl } from "./ui.js";
 import { changes, createRecordingFlow, finishFlow, locate, readImage, readState, saveCapture } from "./db.js";
 import { RECORDER_KEY, readRecorder } from "./recording-state.js";
@@ -333,6 +334,18 @@ async function reopenPage(tabId) {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return false;
+  if (message?.type === "arm-picker" && sender.url === POPUP) {
+    void enqueue(async () => {
+      const tab = await activeTab(message.windowId);
+      if (tab?.id !== message.tabId) throw new Error("请返回原网页。");
+      return armPicker(tab,message.projectName);
+    }).then(reply,error => reply({error:error.message}));
+    return true;
+  }
+  if (message?.type === "save-ui-sample" && sender.tab && sender.frameId === 0 && PRODUCT_PAGE.test(sender.url)) {
+    void enqueue(() => saveSample(message,sender,screenshot)).then(reply,error => reply({error:error.message}));
+    return true;
+  }
   if (message?.type === "auto-preview" && sender.tab && sender.frameId === 0 && PRODUCT_PAGE.test(sender.url ?? "")) {
     Promise.resolve(startPreview(message,sender)).then(() => reply({}));
     return true;
