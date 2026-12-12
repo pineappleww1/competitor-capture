@@ -99,10 +99,17 @@ export function differentPage(from, to) {
   } catch { return true; }
 }
 
+// Values on two different pages are not a change made by the step: keep only what the step itself showed.
+export function crossPageChanges(changes) {
+  if (!changes) return changes;
+  const { fields, filters, tables, tab, focusedField, ...rest } = changes;
+  return { ...rest, crossPage: true };
+}
+
 export async function describeState(batch, after, previous, image, incomplete) {
   const before = batch.before;
   const navigated = differentPage(before.url, after.url);
-  const changes = navigated ? {} : snapshotChanges(batch.previousSnapshot ?? before.snapshot, after.snapshot);
+  const changes = navigated ? {crossPage:true} : snapshotChanges(batch.previousSnapshot ?? before.snapshot, after.snapshot);
   const focused = after.snapshot?.focusedField;
   if (!navigated && focused && focused !== before.snapshot?.focusedField) changes.focusedField = focused;
   if (after.observedMessages?.length) {

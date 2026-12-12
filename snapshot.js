@@ -5,6 +5,28 @@
     "input:not([type=password]):not([type=hidden]),select,textarea,[role=combobox],[contenteditable=true]";
   const messages =
     "[role=alert],[role=status],[aria-live=assertive],[data-sonner-toast],.ant-message-notice,.ant-notification-notice,.ant-form-item-explain-error,.has-error .ant-form-explain,.ant-form-item-has-error .ant-form-item-explain,.ant-form-item-with-help .ant-form-explain,.el-message,.el-form-item__error,.arco-message,.ivu-message,.invalid-feedback";
+  // Dialogs and drawers are usually portals outside <main>, but their controls belong to the page.
+  const overlaySelector =
+    "dialog,[role=dialog],[role=alertdialog],[aria-modal=true],.ant-modal,.ant-drawer,.el-dialog,.el-drawer,.arco-modal,.arco-drawer,.ivu-modal,.ivu-drawer,.ant-popover,.el-popover";
+  // The site's own top bar and side bar (global search, account menu, site navigation).
+  const shellSelector =
+    "header,[role=banner],nav,[role=navigation],aside,.ant-layout-header,.ant-layout-sider,.ant-pro-global-header,.el-header,.el-aside,.arco-layout-header,.arco-layout-sider,[class*=global-header i],[class*=topbar i],[class*=top-bar i],[class*=navbar i]";
+  const navigationSelector =
+    "nav,aside,[role=navigation],[role=menubar],.ant-layout-sider,.ant-menu-root,.ant-menu-submenu-popup,.el-aside,.el-menu,.arco-layout-sider,.arco-menu";
+  // Search bars above a list: their form items are filters, not fields of a record.
+  const filterArea =
+    "[role=search],.ant-form-inline,.el-form--inline,.ant-pro-table-search,[class*=filter i],[class*=search-form i],[class*=searchForm i],[class*=query i],[class*=condition i]";
+  const isNavigation = (el) => Boolean(el?.closest(navigationSelector));
+  function inPage(el, root = document.querySelector("main,[role=main]")) {
+    if (el.closest(overlaySelector)) return true;
+    const shell = el.closest(shellSelector);
+    if (shell && !(root && root !== shell && root.contains(shell))) return false;
+    return !root || root.contains(el);
+  }
+  function formControl(el) {
+    const wrap = el.closest(itemSelector);
+    return Boolean(wrap && !wrap.parentElement?.closest(filterArea));
+  }
   const scrub = (value, mask) =>
     mask
       ? value
@@ -159,8 +181,9 @@
         placeholder: str(el.placeholder),
       };
     }
+    const pageRoot = document.querySelector("main,[role=main]");
     const fields = nodes(document, controlSelector).filter(
-      (el) => !el.querySelector("input[type=password]") && !el.matches("[type=password]"),
+      (el) => !el.querySelector("input[type=password]") && !el.matches("[type=password]") && inPage(el, pageRoot),
     );
     const dialog = nodes(document, "dialog[open],[role=dialog],[aria-modal=true]", 1)[0];
     const buttons = "button,[role=button],input[type=submit]";
@@ -178,7 +201,7 @@
     const menus = [];
     const optionSelector = '[role=option],[role=menuitem],.ant-select-item-option,.ant-select-dropdown-menu-item,.el-select-dropdown__item,.ivu-select-item,.arco-select-option,li';
     const panels = nodes(document, '[role=listbox],[role=menu],.ant-select-dropdown,.el-select-dropdown,.ivu-select-dropdown,.arco-select-popup,.dropdown-menu')
-      .filter(panel => !panel.closest("nav,aside,[role=menubar]") && panel.getBoundingClientRect().width > 12);
+      .filter(panel => !isNavigation(panel) && panel.getBoundingClientRect().width > 12);
     for (const panel of panels) {
       if (panels.some(parent => parent !== panel && parent.contains(panel))) continue;
       const options = [];
@@ -197,7 +220,52 @@
       const label = (owner && str(fieldLabel(owner))) || str(panel.getAttribute("aria-label")) || fieldHint || focusedField;
       menus.push({field:label, options, truncated});
     }
+    // "Label：option option option" rows made of plain text, tags or checkboxes, common in CRM list pages.
+    function labelRows(scope) {
+      const choice = "input[type=checkbox],input[type=radio],[role=checkbox],[role=radio],.ant-checkbox-wrapper,.ant-radio-wrapper,.ant-radio-button-wrapper,.ant-tag-checkable,.el-checkbox,.el-radio,.arco-checkbox,.arco-radio";
+      const skip = "table,[role=table],[role=grid],[role=tablist],[role=menu],[role=listbox],.ant-breadcrumb,.ant-pagination,.el-pagination,.ant-descriptions,.el-descriptions,.ant-select-dropdown,.el-select-dropdown";
+      const state = /(?:^|[\s_-])(?:active|selected|checked|current|cur|on)(?:$|[\s_-])/i;
+      const picked = (item) => item.matches(active + ",[aria-selected=true],input:checked") ||
+        item.querySelector(active + ",[aria-selected=true],input:checked") ||
+        [item, ...item.querySelectorAll("[class]")].some((node) => state.test(node.getAttribute("class") || ""));
+      const rows = [], found = [];
+      for (const el of scope.querySelectorAll("div,li,dl,dd,section,fieldset,form,p,span")) {
+        if (found.length >= 12) break;
+        if (found.some((row) => row.contains(el)) || el.closest(skip)) continue;
+        const lead = Array.prototype.find.call(el.childNodes, (n) =>
+          n.nodeType === 1 ? !n.matches("script,style,svg,i") : n.nodeType === 3 && norm(n.data));
+        if (!lead || (lead.nodeType === 1 && (lead.childElementCount > 2 || lead.matches(choice)
+          || lead.querySelector(choice + ",input,select,textarea,button")))) continue;
+        const leadText = norm(lead.textContent);
+        const label = leadText.replace(/\s*[：:]$/, "");
+        if (!label || leadText.length > 14 || /[：:]/.test(label)) continue;
+        let items = Array.prototype.filter.call(el.children, (n) => n !== lead && !n.matches("script,style"));
+        while (items.length === 1 && items[0].childElementCount) items = [...items[0].children];
+        if (items.length < 2 || items.length > 40) continue;
+        const options = [];
+        let short = 0;
+        for (const item of items) {
+          const value = norm(item.textContent);
+          if (!value || value.length > 24) continue;
+          short++;
+          if (!options.includes(value)) options.push(value);
+        }
+        if (options.length < 2 || short < items.length * 0.6) continue;
+        const hasChoice = items.some((item) => item.matches(choice) || item.querySelector(choice));
+        if (!/[：:]$/.test(leadText) && !hasChoice && !el.closest(filterArea)) continue;
+        if (isNavigation(el) || formControl(el) || !inPage(el, pageRoot) || !seen(el)) continue;
+        found.push(el);
+        rows.push({
+          label: str(label),
+          options: options.slice(0, 30).map((value) => str(value)),
+          selected: items.filter(picked).map((item) => str(item.textContent)).filter(Boolean),
+        });
+      }
+      return rows;
+    }
     const snap = {
+      // 2: form selects are fields, controls outside <main> are not page fields, label rows are filters.
+      rules: 2,
       captureMs: 999999, focusedField, menus,
       breadcrumb: texts(
         document,
@@ -226,9 +294,10 @@
       })),
       buttons: texts(document, buttons),
       filters: fields
-        .filter((el) => el.matches("select,[role=combobox]"))
-        .map((el) => {
-          const f = field(el);
+        .filter((el) => el.matches("select,[role=combobox]") && !formControl(el))
+        .map((el) => ({ el, f: field(el) }))
+        .filter(({ f }) => !f.required)
+        .map(({ el, f }) => {
           let list = document.getElementById(
             el.getAttribute("aria-controls") || el.getAttribute("aria-owns"),
           );
@@ -271,11 +340,21 @@
     };
     const active = '[aria-checked=true],[aria-pressed=true],.active,.is-active,.selected,.is-selected';
     for (const group of nodes(document,'[data-filter],[role=radiogroup],.filter-item,.filter-group,.filter-row,[class*="filterItem"],[class*="filter-row"]')) {
+      if (formControl(group) || !inPage(group, pageRoot)) continue;
       const label = str(group.getAttribute("aria-label") || group.querySelector('label,[data-filter-label],.label,.filter-label')?.innerText
         || group.innerText.match(/^([^：:\n]{1,18})[：:]/)?.[1]);
       const selected = texts(group,active);
-      if (label && selected.length && !snap.filters.some(f => f.label === label))
-        snap.filters.push({label, selected, options:texts(group,'[role=radio],button,[data-option]')});
+      const options = texts(group,'[role=radio],button,[data-option]');
+      if (label && (selected.length || options.length > 1) && !snap.filters.some(f => f.label === label))
+        snap.filters.push({label, selected, options});
+    }
+    for (const row of labelRows(pageRoot || document.body)) {
+      let item = snap.filters.find(f => f.label === row.label);
+      if (!item) snap.filters.push(row);
+      else {
+        if (!item.options?.length) item.options = row.options;
+        if (!item.selected?.length) item.selected = row.selected;
+      }
     }
     // Some CRMs render their applied criteria as removable "field-value" chips.
     for (const area of nodes(document,'[data-selected-filters],[class$="-selectArea"],.selected-filters,.filter-tags')) {
@@ -289,7 +368,7 @@
         if (!item.selected.includes(value)) item.selected.push(value);
       }
     }
-    const root = document.querySelector("main,[role=main]") || document.body;
+    const root = pageRoot || document.body;
     if (root) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const range = document.createRange();
@@ -337,5 +416,5 @@
     console.debug("竞品影档 · 文字快照耗时", snap.captureMs, "ms");
     return snap;
   }
-  globalThis.competitorSnapshot = { capture, fieldLabel, scrub, visibleMessages, isMessage };
+  globalThis.competitorSnapshot = { capture, fieldLabel, scrub, visibleMessages, isMessage, isNavigation };
 })();

@@ -1,4 +1,5 @@
 import { validRegion } from "./recording-state.js";
+import { crossPageChanges, differentPage } from "./state-difference.js";
 
 const actionLabel = action => (action || "").split(" → ").at(-1).replace(/^点击\s*/, "").trim();
 const isSave = action => /^(?:保存|提交|确认提交|确认保存)(?:$|并|修改|更改|订单|表单)/.test(actionLabel(action).replace(/\s+/g, ""));
@@ -17,6 +18,37 @@ const md = (value) =>
   String(value ?? "")
     .replace(/\s+/g, " ")
     .replace(/[&<>\\`*[\]_|#!]/g, (c) => "&#" + c.codePointAt(0) + ";");
+// "M002-F010-S004、M002-F010-S005、M002-F010-S006" → "M002-F010-S004~S006"; other refs stay as they are.
+export function compressRefs(refs) {
+  const groups = new Map();
+  for (const ref of new Set(refs)) {
+    const match = /^(.*?[A-Za-z])(\d+)$/.exec(ref);
+    const key = match ? match[1] : "\u0000" + ref;
+    if (!groups.has(key)) groups.set(key, []);
+    if (match) groups.get(key).push({ n: Number(match[2]), digits: match[2] });
+  }
+  const out = [];
+  for (const [prefix, items] of groups) {
+    if (prefix.startsWith("\u0000")) { out.push(prefix.slice(1)); continue; }
+    const tail = prefix.match(/[A-Za-z]+$/)[0];
+    items.sort((a, b) => a.n - b.n);
+    for (let i = 0; i < items.length; ) {
+      let j = i;
+      while (j + 1 < items.length && items[j + 1].n === items[j].n + 1) j++;
+      out.push(prefix + items[i].digits + (j > i ? "~" + tail + items[j].digits : ""));
+      i = j + 1;
+    }
+  }
+  return out.join("、");
+}
+// Old snapshots put selects of a form (a page with required fields) under filters as well.
+function legacyFormSelects(snap) {
+  if (!snap || snap.rules >= 2) return new Set();
+  const fields = [...(snap.fields ?? []), ...(snap.dialog?.fields ?? [])];
+  if (!fields.some((f) => f.required)) return new Set();
+  const labels = new Set(fields.map((f) => f.label).filter(Boolean));
+  return new Set((snap.filters ?? []).map((f) => f.label).filter((label) => labels.has(label)));
+}
 function pageKey(step, flow) {
   try {
     const url = new URL(step.url);
@@ -79,13 +111,17 @@ function newPage(key) {
     flows: new Set(),
     steps: [],
     images: [],
-    entered: new Map(),
-    exited: new Map(),
+    entered: [],
+    exited: [],
+    allValues: new Map(),
+    defaults: new Map(),
+    tested: new Map(),
     inside: 0,
     states: new Map(),
     representatives: new Map(),
     fieldExamples: new Map(),
     changes: [],
+    log: [],
     snapshot: Object.fromEntries(
       [
         "breadcrumb",
@@ -93,7 +129,9 @@ function newPage(key) {
         "tabs",
         "dialogs",
         "fields",
-        "fieldValues",
+        "defaultValues",
+        "testValues",
+        "otherValues",
         "columns",
         "tableStates",
         "buttons",
@@ -139,15 +177,16 @@ function mergeSnapshot(page, step) {
   for (const field of [...(snap.fields ?? []), ...(snap.dialog?.fields ?? [])]) {
     if (field.label) {
       add("fields", field.label + " · " + field.type + (field.required ? " · 必填" : ""));
-      if (field.value) add("fieldValues", field.label + " = " + field.value);
+      if (field.value) evidence(page.allValues, field.label + " = " + field.value, step.ref);
     }
   }
+  const formSelects = legacyFormSelects(snap);
   for (const table of snap.tables ?? []) {
     for (const col of table.headers ?? []) add("columns", col);
     add("tableStates", [table.total, table.empty].filter(Boolean).join(" · "));
   }
   for (const f of snap.filters ?? [])
-    add(
+    if (!formSelects.has(f.label)) add(
       "filters",
       [f.label, ...(f.options ?? []), f.selected?.length ? "已选 " + f.selected.join("、") : ""]
         .filter(Boolean)
@@ -169,6 +208,7 @@ export function organizePages(project) {
       let prev = null,
         dialog = "",
         openMenu = null,
+        entryValues = null,
         awaitingReturn = null;
       const reportReturn = () => {
         if (awaitingReturn) gap(awaitingReturn.ref, "未确认保存后回到列表或详情，请按验证目标核实结果");
@@ -182,6 +222,18 @@ export function organizePages(project) {
         const kind = res.split(" · ")[0],
           label = res.split(" · ")[1] ?? "";
         const cross = prev && prev.p !== p;
+        const navigation = step.changes?.navigation;
+        const crossStep = cross || Boolean(navigation && differentPage(navigation.from, navigation.to));
+        // A step that lands on another page compares two different pages; only its messages and layers mean anything.
+        let changes = crossStep ? crossPageChanges(step.changes) : step.changes;
+        const formSelects = legacyFormSelects(step.snapshot);
+        if (changes?.filters?.some((f) => formSelects.has(f.label))) {
+          const moved = changes.filters.filter((f) => formSelects.has(f.label)).map((f) => ({
+            label: f.label, from: [f.from ?? []].flat().join("、"), to: [f.to ?? []].flat().join("、"),
+          }));
+          changes = { ...changes, filters: changes.filters.filter((f) => !formSelects.has(f.label)),
+            fields: [...(changes.fields ?? []), ...moved] };
+        }
         if (cross || kind === "跳转" || kind === "弹窗消失") dialog = "";
         if (step.snapshot) dialog = step.snapshot.dialog?.title || (step.snapshot.dialog ? "未命名弹窗" : "");
         else if (kind === "弹窗") dialog = label || "未命名弹窗";
@@ -213,8 +265,26 @@ export function organizePages(project) {
         evidence(p.snapshot.tabs, tab, step.ref);
         evidence(p.snapshot.dialogs, dialog, step.ref);
         evidence(p.snapshot.menus, menu, step.ref);
-        if (step.changes && Object.values(step.changes).some((v) => (Array.isArray(v) ? v.length : v)))
-          p.changes.push({ ref: step.ref, ...step.changes });
+        if (changes && Object.entries(changes).some(([k, v]) => k !== "crossPage" && (Array.isArray(v) ? v.length : v)))
+          p.changes.push({ ref: step.ref, ...changes });
+        for (const f of changes?.fields ?? [])
+          if (f.label && !f.from && f.to) evidence(p.tested, f.label + " = " + f.to, step.ref);
+        const shownFields = [...(step.snapshot?.fields ?? []), ...(step.snapshot?.dialog?.fields ?? [])];
+        if (!prev || crossStep || kind === "跳转") entryValues = prev ? new Map() : null;
+        if (prev && (crossStep || kind === "跳转"))
+          for (const field of shownFields)
+            if (field.label) {
+              evidence(p.defaults, field.label + " = " + (field.value || "（空）"), step.ref);
+              entryValues.set(field.label, field.value || "");
+            }
+        // Empty when this visit began and filled now: typed by the researcher even if no change was recorded.
+        for (const field of shownFields)
+          if (field.label && field.value && entryValues?.get(field.label) === "")
+            evidence(p.tested, field.label + " = " + field.value, step.ref);
+        p.log.push({
+          ref: step.ref, action: action || step.title || "", note: step.note || "", result: res,
+          image: Boolean(step.image), snapshot: step.snapshot ? (step.snapshot.rules >= 2 ? "有" : "旧版") : "无",
+        });
         if (!p.states.has(state)) p.states.set(state, { tab, dialog, refs: [], imageRef: null });
         const st = p.states.get(state);
         st.refs.push(step.ref);
@@ -222,11 +292,11 @@ export function organizePages(project) {
           st.imageRef = step.ref;
           representative(p, step, "首次记录该状态", 3);
         }
-        if ([step.changes?.fields, step.changes?.tables, step.changes?.filters].some((list) => list?.length))
+        if ([changes?.fields, changes?.tables, changes?.filters].some((list) => list?.length))
           representative(p, step, "字段、列表或筛选值变化", 4);
         const fieldLabel = actionLabel(action).replace(/（(?:下拉|输入框)）$/, "");
         const panel = step.snapshot?.menus?.find(m => m.options.length && (m.field === fieldLabel || !m.field));
-        const focused = kind === "聚焦" || step.changes?.focusedField === fieldLabel;
+        const focused = kind === "聚焦" || changes?.focusedField === fieldLabel;
         if (step.image && (panel || focused || /（下拉）$/.test(action))) {
           const quality = panel ? (panel.truncated ? 2 : 3) : focused ? 2 : 1;
           const exampleKey = (panel || menu ? "菜单 " : "控件 ") + fieldLabel;
@@ -235,7 +305,7 @@ export function organizePages(project) {
             reason:panel || menu ? "展开选项 · " + fieldLabel : "查看输入控件 · " + fieldLabel});
         }
         if (isSave(action)) representative(p, step, "保存类操作后", 1);
-        if (kind === "提示" || /报错|错误|失败/.test(res) || step.changes?.messages?.length)
+        if (kind === "提示" || /报错|错误|失败/.test(res) || changes?.messages?.length)
           representative(p, step, "提示或报错", 0);
         else if (vague.test(res) && !menu) representative(p, step, "需复看反馈", 5);
         if (cross) {
@@ -243,9 +313,10 @@ export function organizePages(project) {
           const edgeKey = JSON.stringify([prev.p.key, key, action]);
           if (!edges.has(edgeKey)) edges.set(edgeKey, { from: prev.p.key, to: key, action, refs: [] });
           edges.get(edgeKey).refs.push([prev.step.ref, step.ref]);
-          evidence(prev.p.exited, action, prev.step.ref);
+          prev.p.exited.push({ from: prev.step.ref, via: step.ref, action: action || "页面跳转", to: key });
         }
-        if (!prev || cross) evidence(p.entered, prev ? action || "页面跳转" : "流程起点", step.ref);
+        if (!prev) p.entered.push({ start: true, via: step.ref });
+        else if (cross) p.entered.push({ fromPage: prev.p.key, from: prev.step.ref, via: step.ref, action: action || "页面跳转" });
         if (prev && !cross && prev.state !== state) p.inside++;
         if (action.includes(" → ")) gap(step.ref, "合并了多次点击，中间画面缺失");
         if (/仍在变化|未等稳定/.test(res)) gap(step.ref, "未等到画面稳定");
@@ -254,7 +325,7 @@ export function organizePages(project) {
         if (step.kind === "auto" && !res) gap(step.ref, "缺少页面反馈记录");
         const field = actionLabel(action).replace(/（下拉）$/, "");
         if (openMenu && !cross && field === openMenu.field && !/^(筛选|已选|填写)$/.test(kind)
-          && !step.changes?.filters?.length && !step.changes?.fields?.length) {
+          && !changes?.filters?.length && !changes?.fields?.length) {
           gap(openMenu.ref, "再次操作同一下拉字段，缺少明确的选中结果");
         }
         openMenu = menu && field && !/^(页面|下拉)$/.test(field) ? {ref:step.ref, field} : null;
@@ -267,7 +338,7 @@ export function organizePages(project) {
             tab, kind === "跳转" ? label : "", key].filter(Boolean).join(" ");
           const changedPage = key !== awaitingReturn.origin || Boolean(awaitingReturn.dialog && !dialog)
             || kind === "跳转" || kind === "弹窗消失";
-          const validation = [label, ...(step.changes?.messages ?? [])].join(" ");
+          const validation = [label, ...(changes?.messages ?? [])].join(" ");
           if ((kind === "提示" && /请|必填|失败|无效|错误|不可|不能为空/.test(validation)) ||
             (changedPage && !dialog && /列表|详情|资料|\/(list|detail|drawerDetail)(?:\/|$)/i.test(destination))) awaitingReturn = null;
         }
@@ -279,6 +350,11 @@ export function organizePages(project) {
   const sorted = [...pages.values()].sort((a, b) => b.steps.length - a.steps.length);
   const ids = new Map(sorted.map((p, i) => [p.key, "P" + String(i + 1).padStart(2, "0")]));
   for (const p of sorted) {
+    const values = p.snapshot;
+    for (const [value, refs] of p.defaults) values.defaultValues.set(value, refs);
+    for (const [value, refs] of p.tested) values.testValues.set(value, new Set([...refs, ...(p.allValues.get(value) ?? [])]));
+    for (const [value, refs] of p.allValues)
+      if (!p.defaults.has(value) && !p.tested.has(value)) values.otherValues.set(value, refs);
     for (const {step,reason,quality} of p.fieldExamples.values())
       representative(p,step,reason,quality >= 2 ? 0.5 : 2.5);
     const ranked = [...p.representatives.values()].sort((a,b) => a.priority - b.priority);
@@ -289,6 +365,15 @@ export function organizePages(project) {
     const shown = new Set(selected.map(r => r.ref));
     p.additional = p.images.filter(image => !shown.has(image.ref));
   }
+  const defaultNotes = (list) => {
+    const seen = new Map();
+    for (const { value } of list) {
+      const label = value.split(" = ")[0];
+      seen.set(label, (seen.get(label) ?? 0) + 1);
+    }
+    return list.map((item) => (seen.get(item.value.split(" = ")[0]) > 1
+      ? { ...item, note: "各次进入看到的值不同，默认值待确认" } : item));
+  };
   return {
     pages: sorted.map((p) => ({
       id: ids.get(p.key),
@@ -296,14 +381,16 @@ export function organizePages(project) {
       title: pageTitle(p),
       flows: [...p.flows],
       steps: p.steps,
-      entered: evidenceList(p.entered),
-      exited: evidenceList(p.exited),
+      entered: p.entered.map(({ fromPage, ...e }) => (fromPage ? { ...e, fromPage: ids.get(fromPage) } : e)),
+      exited: p.exited.map((e) => ({ ...e, to: ids.get(e.to) })),
       inside: p.inside,
       states: [...p.states.values()],
       representatives: p.selected,
       additional: p.additional,
-      snapshot: Object.fromEntries(Object.entries(p.snapshot).map(([k, v]) => [k, evidenceList(v)])),
+      snapshot: Object.fromEntries(Object.entries(p.snapshot).map(([k, v]) =>
+        [k, k === "defaultValues" ? defaultNotes(evidenceList(v)) : evidenceList(v)])),
       changes: p.changes,
+      log: p.log,
     })),
     edges: [...edges.values()].map((e) => ({ ...e, from: ids.get(e.from), to: ids.get(e.to) })),
     gaps,
@@ -311,7 +398,27 @@ export function organizePages(project) {
   };
 }
 
-export function pageFiles(project) {
+// Compact rows: the flow prefix is written once per flow, "点击" is dropped, a repeat says 同上.
+function logRows(log) {
+  let flow = "", last = null;
+  return log.map((s) => {
+    const prefix = s.ref.replace(/S\d+$/, "");
+    const same = prefix === flow && last;
+    const ref = same && prefix ? s.ref.slice(prefix.length) : s.ref;
+    const action = md(s.action.replace(/^点击\s*/, "")) || "—";
+    const result = md(s.result) || "未记录";
+    const row = `| ${ref} | ${same && action === last.action ? "同上" : action}${s.note ? "（笔记：" + md(s.note) + "）" : ""} | ${
+      same && result === last.result ? "同上" : result} | ${s.image ? "有" : "无"} | ${s.snapshot} |`;
+    flow = prefix;
+    last = { action, result };
+    return row;
+  });
+}
+
+// compact: false gives the pre-1.4.1 layout (every ref written out, no step table); kept for size comparisons.
+// The step table makes a page of only a few steps slightly larger than before; long pages get much smaller.
+export function pageFiles(project, { compact = true } = {}) {
+  const refs = compact ? compressRefs : (list) => [...new Set(list)].join("、");
   const data = organizePages(project);
   const files = [{ path: "pages.json", data: JSON.stringify(data, null, 2) }];
   const catalog = [
@@ -322,12 +429,19 @@ export function pageFiles(project) {
     ...data.goals.map((g) => `- ${md(g.name)}：${md(g.goal || "未填写")}（${md(g.ref)}）`),
     "",
   ];
-  const evidenceLine = (e) => `${md(e.value)}（${e.refs.join("、")}）`;
+  const evidenceLine = (e) => `${md(e.value)}（${refs(e.refs)}）` + (e.note ? `（${e.note}）` : "");
+  const via = (action) => md(action.replace(/^点击\s*/, "") || "页面跳转");
+  const unique = (list) => [...new Set(list)];
   for (const p of data.pages) {
     const path = "页面包/" + p.id + "/page.md";
     catalog.push(
       `- [${p.id}　${md(p.title)}](${path}) · ${md(p.key)} · ${p.steps.length} 步 · ${p.representatives.length} 张代表图`,
     );
+    const starts = p.entered.filter((e) => e.start).map((e) => e.via);
+    const entered = unique(p.entered.filter((e) => !e.start).map((e) =>
+      `- 从 ${e.fromPage} 的 ${e.from} 画面，经过 ${e.via} 的操作「${via(e.action)}」进入`));
+    if (starts.length) entered.unshift(`- 流程起点：${refs(starts)}（开始录制时的画面，录制前可能已经操作过）`);
+    const exited = unique(p.exited.map((e) => `- 从 ${e.from} 的画面，经过 ${e.via} 的操作「${via(e.action)}」，去了 ${e.to}`));
     const lines = [
       `# ${p.id}　${md(p.title)}`,
       "",
@@ -335,12 +449,26 @@ export function pageFiles(project) {
       "",
       "来自：" + p.flows.map(md).join("；"),
       "",
-      "步骤：" + p.steps.join("、"),
+      "步骤：" + refs(p.steps),
       "",
-      "进入：" + p.entered.map(evidenceLine).join("；"),
+      "## 进入",
       "",
-      "离开：" + p.exited.map(evidenceLine).join("；"),
+      ...(entered.length ? entered : ["- 没有记录"]),
       "",
+      "## 离开",
+      "",
+      ...(exited.length ? exited : ["- 没有记录到离开本页"]),
+      "",
+      ...(compact ? [
+        "## 逐步记录",
+        "",
+        "截图是操作之后的画面；只写 Sxxx 的行属于上一个写全的流程；S004~S006 是连续三步。快照：旧版、无 见《读我》。",
+        "",
+        "| 编号 | 操作 | 页面反馈 | 截图 | 快照 |",
+        "|---|---|---|---|---|",
+        ...logRows(p.log),
+        "",
+      ] : []),
       "## 代表图",
       "",
     ];
@@ -349,7 +477,8 @@ export function pageFiles(project) {
         `- ${rep.ref} [整页](../../${rep.aiImage}) · [原图](../../${rep.image})` +
           (rep.focusImage ? ` · [局部](../../${rep.focusImage})` : "") +
           " · " +
-          rep.evidence.map((e) => e.ref + " " + e.reason).join("；"),
+          [...rep.evidence.reduce((groups, e) => groups.set(e.reason, [...(groups.get(e.reason) ?? []), e.ref]), new Map())]
+            .map(([reason, list]) => reason + "（" + refs(list) + "）").join("；"),
       );
     if (p.additional.length) lines.push("", "## 其他可补看的步骤", "",
       ...p.additional.map(item => `- [${item.ref} 原图](../../${item.image})`));
@@ -359,7 +488,9 @@ export function pageFiles(project) {
       tabs: "标签",
       dialogs: "弹窗",
       fields: "字段",
-      fieldValues: "已记录字段值",
+      defaultValues: "字段值 · 默认值（从别的页面跳进本页时就有）",
+      testValues: "字段值 · 测试值（调研者从空填入，不是默认值）",
+      otherValues: "字段值 · 其他记录到的值（录制起点时就有，或从一个值改成另一个值）",
       columns: "列",
       tableStates: "表格状态",
       buttons: "按钮",

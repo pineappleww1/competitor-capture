@@ -106,6 +106,8 @@
       for (const node of document.querySelectorAll(selector)) {
         const bounds = box(node);
         if (!bounds || (kind === "提示" && !globalThis.competitorSnapshot.isMessage(node))) continue;
+        // The site's side navigation is not a dropdown of this page; expanding it is not "菜单" feedback.
+        if (kind === "菜单" && globalThis.competitorSnapshot.isNavigation(node)) continue;
         // Some select components expose a tiny ARIA list beside the painted options.
         if (kind === "菜单" && (bounds.w * innerWidth < 12 || bounds.h * innerHeight < 12
           || Number(getComputedStyle(node).opacity) < 0.85)) continue;
