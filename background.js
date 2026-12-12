@@ -1,4 +1,4 @@
-import { armPicker, saveSample } from "./component-capture.js";
+import { armPicker, runInventory, saveSample } from "./component-capture.js";
 import { workspaceUrl } from "./ui.js";
 import { changes, createRecordingFlow, finishFlow, locate, readImage, readState, saveCapture } from "./db.js";
 import { RECORDER_KEY, readRecorder } from "./recording-state.js";
@@ -338,7 +338,15 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     void enqueue(async () => {
       const tab = await activeTab(message.windowId);
       if (tab?.id !== message.tabId) throw new Error("请返回原网页。");
-      return armPicker(tab,message.projectName);
+      return armPicker(tab,{projectId:message.projectId,newProject:message.newProject});
+    }).then(reply,error => reply({error:error.message}));
+    return true;
+  }
+  if (message?.type === "ui-inventory" && sender.url === POPUP) {
+    void enqueue(async () => {
+      const tab = await activeTab(message.windowId);
+      if (tab?.id !== message.tabId) throw new Error("请返回原网页。");
+      return runInventory(tab,{projectId:message.projectId,newProject:message.newProject});
     }).then(reply,error => reply({error:error.message}));
     return true;
   }

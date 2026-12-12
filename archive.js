@@ -1,4 +1,4 @@
-import { cleanTokens, parseDraft, validOptions } from "./component-model.js";
+import { checkDraft, cleanInventory, cleanSampleFields } from "./component-model.js";
 import { changeState, readImage, readState } from "./db.js";
 import { cropBounds, regionStyle, stepKind, validRegion } from "./recording-state.js";
 
@@ -221,12 +221,12 @@ const allSteps = function* (projects) {
 };
 
 export async function backupLibrary() {
-  const { projects, uiSamples = [] } = await readState();
+  const { projects, uiSamples = [], uiInventories = [] } = await readState();
   const date = new Date();
   const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(n => String(n).padStart(2, "0")).join("-");
   const files = [{
     path: "library.json",
-    data: JSON.stringify({ format: "competitor-capture-library", version: 1, exportedAt: date.toISOString(), projects, uiSamples })
+    data: JSON.stringify({ format: "competitor-capture-library", version: 1, exportedAt: date.toISOString(), projects, uiSamples, uiInventories })
   }];
   for (const sample of uiSamples) files.push({path:"ui/"+sample.id+".png",data:await requireImage(sample.id)});
   for (const step of allSteps(projects)) {
@@ -237,7 +237,7 @@ export async function backupLibrary() {
 }
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-function checkLibrary(payload) {
+export function checkLibrary(payload) {
   requireValid(payload?.format === "competitor-capture-library" && payload.version === 1 && Array.isArray(payload.projects));
   const ids = new Set();
   const string = (value, max) => typeof value === "string" && value.length <= max;
@@ -284,13 +284,26 @@ function checkLibrary(payload) {
       string(s.projectName,80) && string(s.label,100) && timestamp(s.at) &&
       string(s.origin,2048) && /^https?:\/\//.test(s.origin) && new URL(s.origin).origin === s.origin);
     ids.add(s.id);
-    const sample = {id:s.id,projectId:s.projectId,projectName:s.projectName,label:s.label,at:s.at,
-      origin:s.origin,options:validOptions(s.options),tokens:cleanTokens(s.tokens)};
-    if (s.draft) sample.draft = parseDraft(JSON.stringify(s.draft),sample);
+    // Old samples (eight flat tokens, no kind) pass through the same cleaner and come back in the current format.
+    let sample;
+    try {
+      sample = {id:s.id,projectId:s.projectId,projectName:s.projectName,at:s.at,origin:s.origin,...cleanSampleFields(s)};
+      if (s.draft) sample.draft = checkDraft(s.draft,sample);
+    } catch { requireValid(false); }
     if (s.confirmedAt) { requireValid(sample.draft && timestamp(s.confirmedAt)); sample.confirmedAt = s.confirmedAt; }
     return sample;
   });
-  return {projects,uiSamples};
+  const inventories = payload.uiInventories ?? [];
+  requireValid(Array.isArray(inventories));
+  const uiInventories = inventories.map(v => {
+    requireValid(v && UUID.test(v.id) && !ids.has(v.id) && UUID.test(v.projectId) && string(v.projectName,80) && timestamp(v.at) &&
+      string(v.origin,2048) && /^https?:\/\//.test(v.origin) && new URL(v.origin).origin === v.origin);
+    ids.add(v.id);
+    let clean;
+    try { clean = cleanInventory(v); } catch { requireValid(false); }
+    return {id:v.id,projectId:v.projectId,projectName:v.projectName,at:v.at,origin:v.origin,...clean};
+  });
+  return {projects,uiSamples,uiInventories};
 }
 
 export async function restoreLibrary(file) {
@@ -303,7 +316,7 @@ export async function restoreLibrary(file) {
   } catch {
     requireValid(false);
   }
-  const {projects,uiSamples} = checkLibrary(data);
+  const {projects,uiSamples,uiInventories} = checkLibrary(data);
   const images = new Map();
   for (const sample of uiSamples) {
     const png = await read("ui/"+sample.id+".png","image/png");
@@ -350,6 +363,8 @@ export async function restoreLibrary(file) {
       store.add(images.get(sample.id),sample.id);
       saved.push(sample);
     }
+    const savedInventories = state.uiInventories ??= [];
+    for (const inventory of uiInventories) if (!savedInventories.some(x => x.id === inventory.id)) savedInventories.push(inventory);
     return { projects: projects.length, added };
   }, true);
 }

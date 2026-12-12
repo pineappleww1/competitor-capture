@@ -1,14 +1,26 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>我的组件库 · 竞品影档</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="components.css"><script src="select-component.js" defer></script><script src="components.js" type="module"></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>我的组件库 · 竞品影档</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="components.css"><script src="select-component.js" defer></script><script src="component-spec.js" defer></script><script src="components.js" type="module"></script></head>
 <body class="workbench"><header class="topbar"><div class="brand"><img src="icons/48.png" width="34" alt=""><span>我的组件库</span></div><a class="button" href="workspace.html">返回资料库</a></header>
-<div class="component-layout"><nav class="catalog" aria-label="组件目录"><h2>已入库</h2><div id="library"></div><h2>待确认样本</h2><div id="pending"></div></nav>
-<main><p id="empty">在调研网页打开竞品影档，选择「采集 UI 组件」，点开下拉框并保存样本。</p>
-<article id="detail" hidden><p id="source"></p><h1 id="title"></h1><div class="pair">
-<section><h2>网页原样</h2><img id="capture" alt="采集时的下拉框"><details><summary>采集到的选项</summary><ol id="options"></ol></details></section>
-<section><h2>组件预览</h2><p id="description"></p><research-select id="preview" hidden></research-select><p id="chosen" aria-live="polite"></p>
-<div id="generate"><button id="local" class="button primary">用本机 AI 生成</button>
-<details id="external"><summary>使用 Claude 或其他 AI</summary><p>复制字段、选项和样式给 AI，将返回的 JSON 粘贴到这里。</p>
-<button class="button" id="copy">复制生成指令</button><label for="model-result">AI 返回的 JSON</label><textarea rows="6" id="model-result"></textarea><button class="button" id="import">生成预览</button></details></div>
-<button class="button primary" id="confirm" hidden>确认并加入组件库</button>
-<button class="button" id="export" hidden>导出可调用组件</button></section></div></article><p id="status" role="status" aria-live="polite"></p></main></div>
+<div class="component-layout"><nav class="catalog" aria-label="组件目录" id="catalog"></nav>
+<main><p id="empty">在调研网页打开竞品影档，选择「采集 UI 组件」，点选组件并保存样本；或者点「盘点本页组件和数值」。</p>
+<article id="detail" hidden><p id="source"></p>
+<div class="title-row"><h1 id="title"></h1><div class="title-actions"><button class="button quiet" id="rename" type="button">重命名</button><button class="button quiet danger" id="delete" type="button">删除</button></div></div>
+<div class="pair">
+<section><h2>网页原样</h2><img id="capture" alt="采集时的组件截图"><p id="collected" class="muted"></p><details id="options-box"><summary>采集到的选项</summary><ol id="options"></ol></details></section>
+<section><h2>组件预览</h2><p id="description" class="muted"></p><div id="preview-box"><research-select id="preview" hidden></research-select><research-spec id="spec-demo" hidden></research-spec></div><p id="chosen" aria-live="polite"></p>
+<div class="actions"><button class="button primary" id="confirm" type="button" hidden>确认并加入组件库</button>
+<button class="button" id="export" type="button" hidden>导出可调用组件</button></div>
+<details id="ai"><summary>可选：让 AI 写使用规则</summary><p class="muted">数值和预览不需要 AI。这里只补充数值表达不了的规则：什么时候用、空状态、长文本截断、禁用和报错。复制指令后，连同左侧截图一起发给 AI，再把回答粘贴回来。</p>
+<div class="actions"><button class="button" id="copy" type="button">复制指令</button><button class="button" id="local" type="button" hidden>用本机 AI 生成</button></div>
+<label for="rules-text">使用规则</label><textarea rows="6" id="rules-text" maxlength="4000"></textarea><button class="button" id="save-rules" type="button">保存规则</button></details>
+<div id="rules-view" hidden><h3>使用规则</h3><pre id="rules"></pre></div>
+</section></div>
+<section class="values"><h2>样式数值</h2><p class="muted">「实测」是从网页读到的值；「兜底」是没读到时使用的默认值。</p><research-spec id="spec-table"></research-spec></section>
+</article>
+<article id="inventory" hidden><p id="inv-source"></p><div class="title-row"><h1 id="inv-title"></h1><div class="title-actions"><button class="button quiet danger" id="inv-delete" type="button">删除</button></div></div>
+<section class="values"><h2>本页组件</h2><table class="grid"><thead><tr><th>类型</th><th>数量</th><th>示例位置</th></tr></thead><tbody id="inv-components"></tbody></table></section>
+<section class="values"><h2>全局数值</h2><table class="grid"><thead><tr><th>用途</th><th>数值</th><th>出现次数</th><th>示例位置</th></tr></thead><tbody id="inv-values"></tbody></table></section>
+</article>
+<p id="status" role="status" aria-live="polite"></p></main></div>
+<dialog id="ask"><form method="dialog"><h2 data-ask="title"></h2><p data-ask="text"></p><input data-ask="input" aria-label="名称" maxlength="80" hidden><div class="dialog-actions ask-actions"><button class="button primary" data-ask="ok" value="ok" type="submit">确定</button><button class="button" value="cancel" type="submit">取消</button></div></form></dialog>
 </body></html>
