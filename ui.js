@@ -142,6 +142,24 @@ export function appIcon(project, size = 34) {
   return h("span", { class: "app letter", "aria-hidden": "true", style: `width:${size}px;height:${size}px;background:${tone};font-size:${Math.round(size * .5)}px` }, [...name][0].toUpperCase());
 }
 
+// Long walls are built as they are scrolled to.
+export function wall(items, make, column = "340px", gap = "") {
+  const grid = h("div", { class: "grid", style: `--col:${column};${gap && `gap:${gap}`}` });
+  const end = h("div", {});
+  let count = 0;
+  const add = () => { grid.append(...items.slice(count, count + 60).map(make)); count += 60; };
+  add();
+  const more = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    add();
+    // Observing again reports at once when the end is still in reach.
+    more.unobserve(end);
+    if (count < items.length) more.observe(end);
+  }, { rootMargin: "900px" });
+  if (count < items.length) more.observe(end);
+  return [grid, end];
+}
+
 // ---- Words ------------------------------------------------------------------
 
 export function dayName(value) {

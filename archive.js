@@ -1,4 +1,4 @@
-import { checkDraft, cleanInventory, cleanSampleFields } from "./component-model.js";
+import { checkDraft, cleanInventory, cleanPage, cleanSampleFields } from "./component-model.js";
 import { changeState, readImage, readState } from "./db.js";
 import { cropBounds, regionStyle, stepKind, validRegion } from "./recording-state.js";
 import { validIcon } from "./site.js";
@@ -232,7 +232,10 @@ export async function backupLibrary() {
     path: "library.json",
     data: JSON.stringify({ format: "competitor-capture-library", version: 1, exportedAt: date.toISOString(), projects, uiSamples, uiInventories })
   }];
-  for (const sample of uiSamples) files.push({path:"ui/"+sample.id+".png",data:await requireImage(sample.id)});
+  for (const sample of uiSamples) {
+    files.push({path:"ui/"+sample.id+".png",data:await requireImage(sample.id)});
+    if (sample.page?.shot) files.push({path:"ui/"+sample.page.shot+".png",data:await requireImage(sample.page.shot)});
+  }
   for (const step of allSteps(projects)) {
     if (step.imageStatus === "missing") continue;
     files.push({ path: `images/${step.id}.png`, data: await requireImage(step.id) });
@@ -301,7 +304,10 @@ export function checkLibrary(payload) {
     try {
       sample = {id:s.id,projectId:s.projectId,projectName:s.projectName,at:s.at,origin:s.origin,...cleanSampleFields(s)};
       if (s.draft) sample.draft = checkDraft(s.draft,sample);
+      const page = cleanPage(s.page);
+      if (page) sample.page = page;
     } catch { requireValid(false); }
+    if (sample.page?.shot) { requireValid(!ids.has(sample.page.shot)); ids.add(sample.page.shot); }
     if (s.confirmedAt) { requireValid(sample.draft && timestamp(s.confirmedAt)); sample.confirmedAt = s.confirmedAt; }
     return sample;
   });
@@ -330,10 +336,10 @@ export async function restoreLibrary(file) {
   }
   const {projects,uiSamples,uiInventories} = checkLibrary(data);
   const images = new Map();
-  for (const sample of uiSamples) {
-    const png = await read("ui/"+sample.id+".png","image/png");
+  for (const id of uiSamples.flatMap(sample => [sample.id, sample.page?.shot]).filter(Boolean)) {
+    const png = await read("ui/"+id+".png","image/png");
     requireValid(new Uint8Array(await png.slice(0,8).arrayBuffer()).join(",") === "137,80,78,71,13,10,26,10");
-    images.set(sample.id,png);
+    images.set(id,png);
   }
   for (const step of allSteps(projects)) {
     if (step.imageStatus === "missing") continue;
@@ -373,6 +379,7 @@ export async function restoreLibrary(file) {
     for (const sample of uiSamples) {
       if (saved.some(x => x.id === sample.id)) continue;
       store.add(images.get(sample.id),sample.id);
+      if (sample.page?.shot) store.add(images.get(sample.page.shot),sample.page.shot);
       saved.push(sample);
     }
     const savedInventories = state.uiInventories ??= [];

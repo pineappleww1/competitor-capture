@@ -100,6 +100,8 @@ export function directoryContents(state, scope) {
   return { item, flows, steps, modules };
 }
 
+const sampleImages = sample => [sample.id, sample.page?.shot].filter(Boolean);
+
 export function removeDirectoryItem(scope, expected) {
   return changeState((state, images) => {
     const { item, flows, steps, modules } = directoryContents(state, scope);
@@ -111,7 +113,7 @@ export function removeDirectoryItem(scope, expected) {
     items.splice(items.indexOf(item), 1);
     for (const step of steps) images.delete(step.id);
     if (!scope.moduleId) {
-      for (const sample of state.uiSamples ?? []) if (sample.projectId === scope.projectId) images.delete(sample.id);
+      for (const sample of state.uiSamples ?? []) if (sample.projectId === scope.projectId) for (const id of sampleImages(sample)) images.delete(id);
       for (const key of ["uiSamples", "uiInventories"]) if (state[key]) state[key] = state[key].filter(entry => entry.projectId !== scope.projectId);
     }
     if (flows.some(entry => entry.id === state.recording?.flowId)) state.recording = null;
@@ -279,22 +281,23 @@ export function restoreStep({ flowId, step, index, image }) {
 }
 
 export async function removeSample(id) {
-  const image = await readImage(id);
+  const current = (await readState()).uiSamples?.find(item => item.id === id);
+  const images = await readImages(current ? sampleImages(current) : []);
   return changeState((state, store) => {
     const index = (state.uiSamples ?? []).findIndex(item => item.id === id);
     if (index < 0) throw new Error("这个组件已经不在了。");
     const [sample] = state.uiSamples.splice(index, 1);
-    store.delete(id);
-    return { sample, index, image };
+    for (const image of sampleImages(sample)) store.delete(image);
+    return { sample, index, images };
   }, true);
 }
 
-export function restoreSample({ sample, index, image }) {
+export function restoreSample({ sample, index, images }) {
   return changeState((state, store) => {
     const samples = state.uiSamples ??= [];
     if (samples.some(item => item.id === sample.id)) return;
     samples.splice(index, 0, sample);
-    if (image) store.put(image, sample.id);
+    for (const [id, image] of images) store.put(image, id);
   }, true);
 }
 

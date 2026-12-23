@@ -1,5 +1,5 @@
 import {changeState} from "./db.js";
-import {cleanSampleFields,cleanInventory,draftFromSample} from "./component-model.js";
+import {cleanSampleFields,cleanInventory,cleanPage,draftFromSample} from "./component-model.js";
 import {validIcon} from "./site.js";
 
 // Samples are filed under the product of the page they were picked on.
@@ -47,6 +47,8 @@ export async function saveSample(message,sender,screenshot) {
     canvas.getContext("2d").drawImage(bitmap,-x,-y);
     crop = await canvas.convertToBlob({type:"image/png"});
   } finally { bitmap.close(); }
+  const [x, y, r, b] = bounds;
+  item.page = cleanPage({title:shot.metadata.title,url:shot.metadata.url,spot:{x,y,w:r-x,h:b-y},shot:crypto.randomUUID()});
   item.draft = draftFromSample(item);
   item.confirmedAt = item.at;
   await changeState((state,images) => {
@@ -55,6 +57,7 @@ export async function saveSample(message,sender,screenshot) {
     item.projectName = project.name;
     (state.uiSamples ??= []).push(item);
     images.add(crop,item.id);
+    images.add(shot.image,item.page.shot);
   },true);
   await chrome.storage.session.remove(key);
   return {ok:true,id:item.id};

@@ -1,9 +1,10 @@
 import { changeState, removeSample, restoreSample } from "./db.js";
-import { KIND_NAMES, PART_NAMES, PROPS, PROP_NAMES, STATE_NAMES, cleanTokens, draftFromSample, hexColor, mainValues, readable, rulesPrompt, sampleName, tokenRows } from "./component-model.js";
+import { KIND_NAMES, PART_NAMES, PROPS, PROP_NAMES, STATE_NAMES, cleanTokens, draftFromSample, hexColor, mainValues, readable, rulesPrompt, sampleName, shortName, tokenRows } from "./component-model.js";
 import { componentArchive } from "./component-export.js";
 import { downloadArchive } from "./archive.js";
 import { askDelete, askForm } from "./dialogs.js";
-import { appIcon, attempt, copyText, dayName, h, iconButton, openMenu, shot, toast } from "./ui.js";
+import { hostOf, pageName } from "./site.js";
+import { appIcon, attempt, copyText, dayName, h, iconButton, openMenu, pictureSize, ring, shot, toast, wall } from "./ui.js";
 
 const VALUE_NAMES = { primary: "主色", textColors: "文字颜色", pageBackground: "页面底色", cardBackground: "卡片底色", borderColors: "边框色",
   radii: "圆角", shadows: "阴影", fontSizes: "字号", lineHeights: "行高", fontFamilies: "字体", spacings: "间距" };
@@ -18,40 +19,74 @@ const ownerOf = (lib, item) => lib.projects.find(project => project.id === item.
 
 // ---- The wall ------------------------------------------------------------------------
 
-export function componentsPage(container, ctx, chips) {
+const kindOf = item => item.kind || "select";
+const kindName = kind => kind === "block" ? "其他" : kind === "values" ? "颜色和字体" : KIND_NAMES[kind];
+// Components kept before 2.1 only know their site, not the page.
+const pageOf = item => item.page ? pageName(item.page, item.projectName) : item.path ? pageName({ title: item.title, url: item.origin + item.path }, item.projectName) : hostOf(item.origin);
+const owner = (lib, item, name = ownerOf(lib, item).name) => h("span", { class: "owner" }, appIcon(ownerOf(lib, item), 28),
+  h("span", {}, h("strong", {}, name), h("small", {}, [ownerOf(lib, item).name, pageOf(item)].filter((part, index, all) => part && part !== name && all.indexOf(part) === index).join(" · "))));
+
+export function componentsPage(container, ctx, picker) {
   const { lib, route, query } = ctx;
   const mine = item => !route.product || item.projectId === route.product;
   const has = (...words) => !query || words.join(" ").toLowerCase().includes(query);
   const samples = (lib.uiSamples ?? []).filter(mine).toReversed()
-    .filter(item => has(sampleName(item), item.projectName, KIND_NAMES[item.kind || "select"]));
+    .filter(item => has(sampleName(item), ownerOf(lib, item).name, kindName(kindOf(item)), pageOf(item), ...(item.texts ?? []), ...(item.options ?? [])));
   // Later scans of the same page replace earlier ones on the wall.
   const latest = new Map((lib.uiInventories ?? []).filter(mine).map(item => [item.projectId + item.origin + item.path, item]));
-  const inventories = [...latest.values()].toReversed().filter(item => has(item.title, item.projectName, "颜色 字号 字体"));
-  const open = id => ctx.go({ ...route, comp: id });
+  const inventories = [...latest.values()].toReversed().filter(item => has(item.title, ownerOf(lib, item).name, "颜色 字号 字体"));
 
-  const blocks = Object.keys(KIND_NAMES).map(kind => [kind, samples.filter(item => (item.kind || "select") === kind)]).filter(([, list]) => list.length)
-    .map(([kind, list]) => h("section", {}, h("h2", {}, KIND_NAMES[kind]), h("div", { class: "grid", style: "--col:250px;gap:26px 18px" }, list.map(item =>
-      h("button", { class: "comp", onclick: () => open(item.id) }, h("span", { class: "tile" }, shot(item, 0)),
-        h("span", { class: "owner" }, appIcon(ownerOf(lib, item), 20), h("strong", {}, sampleName(item))))))));
-  if (inventories.length) {
-    const owner = item => h("div", { class: "owner" }, appIcon(ownerOf(lib, item), 20), h("strong", {}, ownerOf(lib, item).name), h("small", {}, item.title),
-      h("button", { class: "pill", onclick: () => open(item.id) }, "全部数值"));
-    blocks.push(h("section", {}, h("h2", {}, "颜色"), h("div", { class: "grid", style: "--col:360px" }, inventories.map(item => {
-      const colors = [...new Set(COLOR_KEYS.flatMap(key => item.values[key] ?? []).map(value => hexColor(value.value)).filter(value => /^#\w{6}$/.test(value)))].slice(0, 9);
-      return h("div", {}, h("div", { class: "palette" }, colors.map(color => h("button", { style: `background:${color}`, "aria-label": `复制颜色 ${color}`, title: color,
-        onclick: () => copyText(color, `已复制 ${color}`) }))), owner(item));
-    }))), h("section", {}, h("h2", {}, "字体"), h("div", { class: "grid", style: "--col:360px" }, inventories.map(item => {
-      const family = item.values.fontFamilies?.[0]?.value ?? "";
-      const sizes = (item.values.fontSizes ?? []).map(value => value.value).toSorted((a, b) => parseFloat(b) - parseFloat(a)).slice(0, 5);
-      return h("div", {}, h("div", { class: "type" }, h("strong", {}, family.split(",")[0].replace(/["']/g, "") || "没读到字体"),
-        h("div", { class: "sizes" }, sizes.map(size => h("div", {}, h("div", { style: `font-size:${Math.min(56, parseFloat(size))}px;font-family:${family.replace(/[;{}]/g, "")}` }, "文字"),
-          h("small", { class: "muted" }, size))))), owner(item));
-    }))));
-  }
-  const main = h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, "组件")), chips,
-    blocks.length ? h("div", { class: "blocks" }, blocks)
-      : h("p", { class: "none" }, query ? "没有找到" : "在网页上打开小窗，点「取一个组件」，就会收到这里"));
-  container.replaceChildren(main);
+  // Only kinds that hold something, fullest first; the unsorted rest always comes last.
+  const groups = Object.keys(KIND_NAMES).map(kind => [kind, samples.filter(item => kindOf(item) === kind)]).filter(([, list]) => list.length)
+    .sort(([a, one], [b, two]) => (a === "block") - (b === "block") || two.length - one.length);
+  if (inventories.length) groups.push(["values", inventories]);
+  const total = groups.reduce((sum, [, list]) => sum + list.length, 0);
+  const known = route.kind === "values" || Object.hasOwn(KIND_NAMES, route.kind) ? route.kind : "";
+  if (known && !groups.some(([kind]) => kind === known)) groups.push([known, []]);
+  const chip = (kind, name, count) => h("button", { class: "chip", "aria-pressed": String(kind === known), onclick: () => ctx.go({ ...route, comp: "", kind }, true) }, name, h("small", {}, count));
+  const chips = groups.length > 1 || known ? h("div", { class: "chips" }, chip("", "全部", total), groups.map(([kind, list]) => chip(kind, kindName(kind), list.length))) : null;
+
+  const open = id => ctx.go({ ...route, comp: id });
+  const sampleCard = item => h("button", { class: "comp", onclick: () => open(item.id) }, h("span", { class: "tile" }, shot(item, 0)), owner(lib, item, shortName(item)));
+  const valuesFoot = item => h("div", { class: "owner-row" }, owner(lib, item), h("button", { class: "pill", onclick: () => open(item.id) }, "全部数值"));
+  const palette = item => {
+    const colors = [...new Set(COLOR_KEYS.flatMap(key => item.values[key] ?? []).map(value => hexColor(value.value)).filter(value => /^#\w{6}$/.test(value)))].slice(0, 9);
+    return h("div", {}, h("div", { class: "palette" }, colors.map(color => h("button", { style: `background:${color}`, "aria-label": `复制颜色 ${color}`, title: color,
+      onclick: () => copyText(color, `已复制 ${color}`) }))), valuesFoot(item));
+  };
+  const fonts = item => {
+    const family = item.values.fontFamilies?.[0]?.value ?? "";
+    const sizes = (item.values.fontSizes ?? []).map(value => value.value).toSorted((a, b) => parseFloat(b) - parseFloat(a)).slice(0, 5);
+    return h("div", {}, h("div", { class: "type" }, h("strong", {}, family.split(",")[0].replace(/["']/g, "") || "没读到字体"),
+      h("div", { class: "sizes" }, sizes.map(size => h("div", {}, h("div", { style: `font-size:${Math.min(56, parseFloat(size))}px;font-family:${family.replace(/[;{}]/g, "")}` }, "文字"),
+        h("small", { class: "muted" }, size))))), valuesFoot(item));
+  };
+  const make = kind => kind === "values" ? [palette, "360px", ""] : [sampleCard, "250px", "26px 18px"];
+
+  let content;
+  if (known) {
+    const list = groups.find(([kind]) => kind === known)[1];
+    const product = lib.projects.find(project => project.id === route.product)?.name;
+    if (!list.length) content = h("p", { class: "none" }, query ? `「${kindName(known)}」里没有找到` : `${product ?? "这里"}还没有收过「${kindName(known)}」`);
+    else if (known === "values") content = h("div", { class: "blocks" }, h("section", {}, h("h2", {}, "颜色"), wall(list, palette, "360px")), h("section", {}, h("h2", {}, "字体"), wall(list, fonts, "360px")));
+    else content = h("div", {}, wall(list, ...make(known)));
+  } else if (groups.length) {
+    content = h("div", { class: "blocks" }, groups.map(([kind, list]) => h("section", {},
+      oneRow(kindName(kind), list, () => ctx.go({ ...route, comp: "", kind }), ...make(kind)))));
+  } else content = h("p", { class: "none" }, query ? "没有找到" : "在网页上打开小窗，点「取一个组件」，就会收到这里");
+  container.replaceChildren(h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, "组件"), picker), chips, content));
+}
+
+// The overview shows the newest few of each kind, as many as fit side by side.
+function oneRow(name, list, showAll, make, column, gap) {
+  const all = h("button", { class: "pill bare", onclick: showAll }, `看全部 ${list.length} 个`);
+  const grid = h("div", { class: "grid", style: `--col:${column};${gap && `gap:${gap}`}` }, list.slice(0, 8).map(make));
+  new ResizeObserver(() => {
+    const columns = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+    [...grid.children].forEach((card, index) => { card.hidden = index >= columns; });
+    all.hidden = list.length <= columns;
+  }).observe(grid);
+  return [h("div", { class: "row-head" }, h("h2", {}, name), all), grid];
 }
 
 // ---- One component -------------------------------------------------------------------
@@ -111,11 +146,31 @@ async function edit(id, change, ctx) {
 
 function componentText(sample) {
   return [`${ownerOfText(sample)}${sampleName(sample)}（${KIND_NAMES[sample.kind || "select"]}）`,
+    sample.page ? `- 来自页面：${pageOf(sample)} ${sample.page.url}` : "",
     ...mainValues(sample).map(row => `- ${row.name}：${row.value}`),
     sample.options?.length ? `- 选项：${sample.options.slice(0, 40).join("、")}${sample.options.length > 40 ? ` 等 ${sample.options.length} 项` : ""}` : "",
     sample.rules ? `使用规则：\n${sample.rules}` : ""].filter(Boolean).join("\n");
 }
 const ownerOfText = sample => sample.projectName ? `${sample.projectName}：` : "";
+
+// The page it came from, with the spot ringed.
+function source(sample) {
+  const url = sample.page?.url ?? sample.origin;
+  const link = h("a", { href: url, target: "_blank", rel: "noreferrer", title: url }, pageOf(sample) || hostOf(url));
+  if (!sample.page?.shot) return h("p", { class: "from" }, "来自 ", link);
+  const picture = () => {
+    const box = h("span", { class: "frame" }, shot({ id: sample.page.shot }, 0, "原页面"), ring(sample.page.spot));
+    void pictureSize(sample.page.shot).then(([w, high]) => { if (w && high) box.style.setProperty("--ratio", (w / high).toFixed(4)); });
+    return box;
+  };
+  return h("div", { class: "from" }, h("p", {}, "来自 ", link),
+    h("button", { "aria-label": "放大看原页面", onclick: () => {
+      const zoom = h("dialog", { class: "zoom", "aria-label": "原页面" }, h("button", { "aria-label": "关闭", onclick: () => zoom.close() }, picture()));
+      zoom.addEventListener("close", () => zoom.remove());
+      document.body.append(zoom);
+      zoom.showModal();
+    } }, picture()));
+}
 
 function sampleDetail(sample, ctx) {
   const kind = sample.kind || "select";
@@ -159,7 +214,8 @@ function sampleDetail(sample, ctx) {
       }) }
     ]),
     h("div", { class: "sample-tile" }, shot(sample, 0, sampleName(sample))),
-    h("h1", {}, sampleName(sample)),
+    h("h1", {}, shortName(sample)),
+    source(sample),
     valueList(mainValues(sample)),
     texts.length ? h("details", {}, h("summary", {}, `${texts.length} 个选项`), h("pre", { class: "muted" }, texts.join("\n"))) : null,
     more, all,

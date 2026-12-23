@@ -34,6 +34,18 @@ export function productName({ host = "", siteName, appName, title } = {}) {
   return (label ? label[0].toUpperCase() + label.slice(1) : "未命名产品").slice(0, 80);
 }
 
+// "订单列表 - Example" inside Example: the page is 订单列表.
+export function pageName({ title, url } = {}, product = "") {
+  const label = plain(siteLabel(hostOf(url)));
+  const same = part => plain(part) === plain(product) || label.length > 1 && plain(part) === label;
+  const part = tidy(title).split(/\s+[-–—·•:]\s+|\s*[|｜_]\s*/).map(tidy).filter(Boolean).find(item => !same(item));
+  if (part) return part.slice(0, 60);
+  try {
+    const { pathname } = new URL(url);
+    return pathname === "/" ? "首页" : decodeURIComponent(pathname).slice(0, 60);
+  } catch { return ""; }
+}
+
 // The product this site was last saved under. Older libraries have no "sites", so fall back to step addresses.
 export function projectForHost(state, host) {
   if (!host) return null;

@@ -1,3 +1,4 @@
+import { validRegion } from "./recording-state.js";
 import "./component-rules.js";
 
 const rules = globalThis.researchRules;
@@ -195,6 +196,16 @@ function validTexts(texts) {
   return texts.filter(x => typeof x === "string" && x.trim()).slice(0, 60).map(x => text(x, 120));
 }
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+// Where a component was picked: the page, its picture (kept under its own image id) and the spot on it.
+export function cleanPage(page) {
+  if (!page || typeof page !== "object" || typeof page.url !== "string" || page.url.length > 4000 || !/^https?:\/\//i.test(page.url)) return null;
+  const clean = { title: text(page.title, 200), url: page.url };
+  const spot = validRegion(page.spot);
+  if (spot && UUID.test(page.shot)) Object.assign(clean, { spot, shot: page.shot });
+  return clean;
+}
+
 // Shared by the capture path and backup restore: only known fields survive.
 export function cleanSampleFields(s) {
   const kind = KINDS.includes(s?.kind) ? s.kind : "select";
@@ -226,6 +237,12 @@ export function cleanSampleFields(s) {
   return sample;
 }
 
+// "主按钮 · 新建订单" reads as 新建订单 on a wall that is already sorted by kind. Names people typed stay whole.
+export function shortName(sample) {
+  const name = sampleName(sample);
+  if (name !== sample.label || sample.kind === "table") return name;
+  return name.split(" · ").slice(1).join(" · ").trim() || name;
+}
 export const sampleName = sample => sample?.draft?.name || sample?.title || sample?.label || "";
 
 // A4: the preview comes straight from the captured data; no model is needed.

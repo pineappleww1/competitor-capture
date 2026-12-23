@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hostOf, productName, projectForHost, siteLabel, validIcon } from "../site.js";
+import { hostOf, pageName, productName, projectForHost, siteLabel, validIcon } from "../site.js";
 import { clickMarks, stepName, stepResult } from "../recording-state.js";
-import { hexColor, mainValues } from "../component-model.js";
+import { cleanPage, hexColor, mainValues, shortName } from "../component-model.js";
 import { describeState } from "../state-difference.js";
 import { checkLibrary } from "../archive.js";
 import { changes } from "../db.js";
@@ -32,6 +32,23 @@ test("同一个网站回到上次存的产品；旧资料没有网站记录时�
   assert.equal(projectForHost({ projects: [old, known] }, "a.example.com"), old);
   assert.equal(projectForHost({ projects: [old, known] }, "b.example.com"), known);
   assert.equal(projectForHost({ projects: [old] }, "c.example.com"), null);
+});
+
+test("组件来自哪个页面：标题里去掉产品名，没有标题就用路径", () => {
+  assert.equal(pageName({ title: "订单列表 - Shopline", url: "https://admin.shopline.com/orders" }, "Shopline"), "订单列表");
+  assert.equal(pageName({ title: "Shopline", url: "https://admin.shopline.com/orders" }, "Shopline"), "/orders");
+  assert.equal(pageName({ title: "", url: "https://a.com/" }, "A"), "首页");
+  assert.equal(pageName({ title: "", url: "https://a.com/%E0%A4%A" }, "A"), "");
+  const page = { title: "x", url: "https://a.com/x", spot: { x: 0.1, y: 0.1, w: 0.2, h: 0.1 }, shot: uuid(9) };
+  assert.deepEqual(cleanPage(page), page);
+  assert.deepEqual(cleanPage({ ...page, shot: "../x" }), { title: "x", url: "https://a.com/x" });
+  assert.equal(cleanPage({ ...page, url: "javascript:alert(1)" }), null);
+});
+
+test("卡片上的组件名不重复类型，自己起的名字不动", () => {
+  assert.equal(shortName({ kind: "button", label: "主按钮 · 新建订单" }), "新建订单");
+  assert.equal(shortName({ kind: "table", label: "表格 · 5 列" }), "表格 · 5 列");
+  assert.equal(shortName({ kind: "button", label: "主按钮 · 新建", title: "我的 · 按钮" }), "我的 · 按钮");
 });
 
 test("点击的圈只画在当时那张图上", () => {

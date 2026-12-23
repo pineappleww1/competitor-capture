@@ -7,7 +7,8 @@ import { hostOf } from "./site.js";
 import { askDelete, askForm } from "./dialogs.js";
 import { closeComponent, componentsPage, componentProjects, openComponent } from "./components.js";
 import { closeFlow, flowPage } from "./flow-view.js";
-import { appIcon, attempt, cover, flowMeta, flowTime, h, icon, iconButton, iconSlot, openMenu, shot, toast, workspaceUrl } from "./ui.js";
+import { productPicker } from "./product-picker.js";
+import { appIcon, attempt, cover, flowMeta, flowTime, h, icon, iconButton, iconSlot, openMenu, shot, toast, wall, workspaceUrl } from "./ui.js";
 
 const $ = id => document.getElementById(id);
 const TABS = [["home", "录制"], ["shots", "画面"], ["comps", "组件"]];
@@ -23,14 +24,14 @@ $("record").append(iconSlot("record", 18), "开始录制");
 function readRoute() {
   const params = new URLSearchParams(location.search);
   const tab = params.get("tab");
-  return { tab: TABS.some(([id]) => id === tab) ? tab : "home", product: params.get("product") ?? "", flowId: params.get("flowId") ?? "",
+  return { tab: TABS.some(([id]) => id === tab) ? tab : "home", product: params.get("product") ?? "", kind: params.get("kind") ?? "", flowId: params.get("flowId") ?? "",
     step: params.get("step") ?? "", comp: params.get("comp") ?? "" };
 }
 
 // The address always says what is on screen, so back, forward, reload and links work.
 export function go(next, replace = false) {
   const previous = route;
-  route = { tab: "home", product: "", flowId: "", step: "", comp: "", ...next };
+  route = { tab: "home", product: "", kind: "", flowId: "", step: "", comp: "", ...next };
   const { tab, ...rest } = route;
   history[replace ? "replaceState" : "pushState"]({ from: replace ? history.state?.from : true, scroll: 0 }, "", workspaceUrl({ ...rest, tab: tab === "home" ? "" : tab }));
   show(previous);
@@ -40,14 +41,14 @@ window.addEventListener("popstate", () => { const previous = route; route = read
 
 function show(previous) {
   if (previous.tab !== route.tab) query = $("search").value = "";
-  const samePage = previous.tab === route.tab && previous.flowId === route.flowId;
+  const samePage = previous.flowId === route.flowId && (route.flowId !== "" || pageKey(previous) === pageKey(route));
   const top = samePage ? scrollY : (places.get(pageKey(route)) ?? 0);
   if (!samePage) places.set(pageKey(previous), leftAt);
   render();
   if (!samePage) scrollTo(0, top);
 }
 const places = new Map();
-const pageKey = value => value.flowId ? "flow" : value.tab + value.product;
+const pageKey = value => value.flowId ? "flow" : [value.tab, value.product, value.kind].join();
 let leftAt = 0;
 addEventListener("scroll", () => { leftAt = scrollY; }, { passive: true });
 
@@ -77,13 +78,13 @@ function render() {
   $("search").placeholder = route.tab === "comps" ? "搜组件" : "搜产品、录制、步骤";
   if (!flows.length && !hasComponents) return $("view").replaceChildren(welcome());
   if (route.tab === "comps") {
-    componentsPage($("view"), context(), productChips(componentProjects(lib)));
+    componentsPage($("view"), context(), componentPicker());
     if (route.comp) openComponent(route.comp, context()); else closeComponent();
     return;
   }
   const owners = lib.projects.filter(project => project.modules.length || !componentProjects(lib).includes(project));
   if (route.product && !owners.some(project => project.id === route.product)) return go({ tab: route.tab }, true);
-  $("view").replaceChildren(h("main", { class: "page" }, pageHead(), productChips(owners), h("div", { id: "results" })));
+  $("view").replaceChildren(h("main", { class: "page" }, pageHead(), h("div", { id: "results" })));
   results();
 }
 
@@ -95,8 +96,7 @@ const matches = (...words) => !query || words.join(" ").toLowerCase().includes(q
 
 function pageHead() {
   const project = lib.projects.find(item => item.id === route.product);
-  if (!project) return h("div", { class: "page-head" }, h("h1", {}, route.tab === "shots" ? "所有画面" : "我的录制"));
-  return h("div", { class: "page-head" }, appIcon(project, 40), h("h1", {}, project.name),
+  return h("div", { class: "page-head" }, h("h1", {}, route.tab === "shots" ? "所有画面" : "我的录制"), flowPicker(), project && [
     h("button", { class: "pill", onclick: event => attempt(async () => {
       toast("正在整理，图片多时要等一会儿");
       await downloadArchive(await exportProject(lib.projects.find(item => item.id === project.id)));
@@ -106,7 +106,7 @@ function pageHead() {
       { label: "改名", run: () => askForm({ title: "给产品改名", fields: [{ name: "name", label: "产品名", value: project.name }],
         save: async ({ name }) => { await renameProject(project.id, name); await refresh(); } }) },
       { label: "删除产品", danger: true, run: () => deleteProject(project) }
-    ]), "tile"));
+    ]), "tile")]);
 }
 
 function deleteProject(project) {
@@ -121,12 +121,21 @@ function deleteProject(project) {
   } });
 }
 
-function productChips(projects) {
-  if (projects.length < 2 && !route.product) return null;
-  const chip = (project, label, on) => h("button", { class: "chip", "aria-pressed": String(on),
-    onclick: () => go({ tab: route.tab, product: project?.id ?? "" }, true) }, project && appIcon(project, 20), label);
-  return h("div", { class: "chips" }, chip(null, "全部", !route.product), projects.map(project => chip(project, project.name, project.id === route.product)));
+// How much each product holds on the current tab, and when it was last added to.
+function picker(items) {
+  const products = new Map(lib.projects.map(project => [project.id, { project, count: 0, last: "" }]));
+  for (const { id, count, at } of items) {
+    const entry = products.get(id);
+    if (!entry) continue;
+    entry.count += count;
+    if (at > entry.last) entry.last = at;
+  }
+  return productPicker([...products.values()].filter(item => item.count || item.project.id === route.product), route.product,
+    product => go({ tab: route.tab, kind: route.kind, product }, true));
 }
+const flowPicker = () => picker(allFlows().map(({ project, flow }) => ({ id: project.id, at: flowTime(flow),
+  count: route.tab === "shots" ? flow.steps.filter(step => step.imageStatus !== "missing").length : 1 })));
+const componentPicker = () => picker([...(lib.uiSamples ?? []), ...(lib.uiInventories ?? [])].map(item => ({ id: item.projectId, at: item.at, count: 1 })));
 
 function results() {
   const box = $("results");
@@ -140,19 +149,9 @@ function results() {
   fill(box, flows.filter(({ project, module, flow }) => matches(flow.name, project.name, module.name, flow.note, ...flow.steps.flatMap(step => [stepName(step), step.result, step.note]))), flowCard);
 }
 
-// Long walls are built as they are scrolled to.
-let more;
 function fill(box, items, make, column) {
-  more?.disconnect();
   if (!items.length) return box.replaceChildren(h("p", { class: "none" }, query ? `没有找到「${$("search").value.trim()}」` : "这里还没有录制"));
-  const grid = h("div", { class: "grid", style: column && `--col:${column}` });
-  const end = h("div", {});
-  let count = 0;
-  const add = () => { grid.append(...items.slice(count, count + 60).map(make)); count += 60; if (count >= items.length) more.disconnect(); };
-  more = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { add(); more.unobserve(end); if (count < items.length) more.observe(end); } }, { rootMargin: "900px" });
-  box.replaceChildren(grid, end);
-  more.observe(end);
-  add();
+  box.replaceChildren(...wall(items, make, column));
 }
 
 function flowCard({ project, flow }) {
@@ -231,7 +230,7 @@ $("backup-file").onchange = () => {
 
 $("search").oninput = () => {
   query = $("search").value.trim().toLowerCase();
-  if (route.tab === "comps") componentsPage($("view"), context(), productChips(componentProjects(lib)));
+  if (route.tab === "comps") componentsPage($("view"), context(), componentPicker());
   else results();
 };
 

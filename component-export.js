@@ -55,7 +55,10 @@ export async function componentArchive(item) {
 export async function uiSampleFiles(samples, inventories = []) {
   const files = [];
   if (samples.length) files.push({path:"UI样本/样本清单.json",data:JSON.stringify(samples,null,2)});
-  for (const sample of samples) files.push({path:"UI样本/"+sample.id+".png",data:await requireImage(sample.id)});
+  for (const sample of samples) {
+    files.push({path:"UI样本/"+sample.id+".png",data:await requireImage(sample.id)});
+    if (sample.page?.shot) files.push({path:"UI样本/"+sample.id+"-原页面.png",data:await requireImage(sample.page.shot)});
+  }
   if (inventories.length) files.push({path:"UI样本/页面盘点.json",data:JSON.stringify(inventories,null,2)});
   const tokens = designTokens(samples, inventories);
   files.push({path:"UI样本/tokens.css",data:tokensCss(tokens)});
@@ -67,12 +70,12 @@ export async function uiSampleFiles(samples, inventories = []) {
     const tokens = cleanTokens(sample.draft?.tokens || sample.tokens, sample.kind || "select");
     const main = tokens.parts?.[{select:"trigger",table:"header",pagination:"item",tabs:"tab",modal:"panel"}[sample.kind || "select"] || "root"]?.normal || {};
     const size = [main.width?.value && Math.round(main.width.value) + "px 宽", main.height?.value && Math.round(main.height.value) + "px 高"].filter(Boolean).join(" × ");
-    list.push("",`## ${md(sampleName(sample))}`,"",`- 类型：${KIND_NAMES[sample.kind || "select"]}`,`- 样本编号：${sample.id}`,`- 来源：${md(sample.origin)} · ${sample.at}`,
+    list.push("",`## ${md(sampleName(sample))}`,"",`- 类型：${KIND_NAMES[sample.kind || "select"]}`,`- 样本编号：${sample.id}`,`- 来源：${sample.page ? md(sample.page.title)+" "+md(sample.page.url) : md(sample.origin)} · ${sample.at}`,
       `- 状态：${sample.confirmedAt ? "已确认入库" : "待确认"}`);
     if (size) list.push(`- 尺寸：${size}`);
     if (sample.options) list.push(`- 选项：${sample.options.length} 项${sample.flags?.virtual ? "（虚拟列表，已滚动收集）" : ""}：${md(sample.options.slice(0,12).join(" / "))}${sample.options.length > 12 ? " …" : ""}`);
     if (sample.texts?.length) list.push(`- 文字：${md(sample.texts.slice(0,12).join(" / "))}`);
-    list.push("",`![${md(sampleName(sample))}](${sample.id}.png)`,"",...specMarkdown(sample));
+    list.push("",`![${md(sampleName(sample))}](${sample.id}.png)`,...(sample.page?.shot ? ["",`原页面：![原页面](${sample.id}-原页面.png)`] : []),"",...specMarkdown(sample));
     const rules = sample.draft?.rules || sample.rules;
     if (rules) list.push("","使用规则：","",rules);
   }
