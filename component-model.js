@@ -162,6 +162,25 @@ export function tokenRows(tokens) {
   return rows;
 }
 
+// The measured resting look of the component itself, ready to show to people.
+export function mainValues(sample) {
+  const kind = sample.kind || "select";
+  return tokenRows(cleanTokens(sample.draft?.tokens || sample.tokens, kind))
+    .filter(row => row.part === MAIN_PART[kind] && row.state === "normal" && row.source !== "fallback")
+    .map(row => ({ name: PROP_NAMES[row.prop] || row.prop, color: PROPS[row.prop] === "color", value: readable(row.prop, row.value) }))
+    .filter(row => row.value && row.value !== "none" && !(row.name === PROP_NAMES.borderWidth && row.value === "0px"));
+}
+export const readable = (prop, value) => PROPS[prop] === "color" ? hexColor(value)
+  : typeof value === "number" && PROPS[prop] === "length" ? value + "px" : String(value);
+// "rgb(51, 85, 221)" -> "#3355dd"; see-through colours carry no information on their own.
+export function hexColor(value) {
+  const parts = /^rgba?\(([^)]+)\)$/.exec(value)?.[1].split(/[\s,/]+/).map(Number);
+  if (!parts || parts.some(Number.isNaN)) return String(value);
+  if (parts[3] === 0) return "";
+  const hex = "#" + parts.slice(0, 3).map(part => Math.round(part).toString(16).padStart(2, "0")).join("");
+  return parts[3] < 1 ? `${hex} ${Math.round(parts[3] * 100)}%` : hex;
+}
+
 // ---- Sample model ------------------------------------------------------------
 
 export function validOptions(options) {

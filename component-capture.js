@@ -1,37 +1,33 @@
-import {changeState, readState} from "./db.js";
-import {cleanSampleFields,cleanInventory} from "./component-model.js";
+import {changeState} from "./db.js";
+import {cleanSampleFields,cleanInventory,draftFromSample} from "./component-model.js";
+import {validIcon} from "./site.js";
 
-// A9: samples only go to an existing project, or to one the user explicitly chose to create.
-async function resolveProject(choice) {
-  const name = String(choice?.newProject ?? "").trim();
-  if (choice?.projectId) {
-    const project = (await readState()).projects.find(p => p.id === choice.projectId);
-    if (!project) throw new Error("所选项目已不存在，请重新选择。");
-    return {projectId:project.id,projectName:project.name};
-  }
-  if (!name || name.length > 80) throw new Error("请选择样本所属的项目，或填写要新建的项目名。");
-  return {newProject:name};
-}
-
-export async function armPicker(tab, choice) {
-  if (!tab || !/^https?:\/\//.test(tab.url || "")) throw new Error("请在要采集的网页打开插件。");
-  const target = await resolveProject(choice);
+// Samples are filed under the product of the page they were picked on.
+export async function armPicker(tab, site) {
+  if (!tab || !/^https?:\/\//.test(tab.url || "")) throw new Error("请回到要取组件的网页再试。");
   const [frame] = await chrome.scripting.executeScript({target:{tabId:tab.id},files:["component-rules.js","snapshot.js","component-picker.js"]});
-  await chrome.storage.session.set({["sample:"+tab.id]:{...target,documentId:frame.documentId,expires:Date.now()+600000}});
+  await chrome.storage.session.set({["sample:"+tab.id]:{site,documentId:frame.documentId,expires:Date.now()+600000}});
   return {ok:true};
 }
 
-function placeInProject(state, arm) {
-  let project = arm.projectId ? state.projects.find(p => p.id === arm.projectId) : state.projects.find(p => p.name === arm.newProject);
-  if (!project && arm.newProject) { project = {id:crypto.randomUUID(),name:arm.newProject,modules:[]}; state.projects.push(project); }
-  if (!project) throw new Error("所选项目已被删除，请重新选择。");
+export async function disarmPicker(tabId) {
+  await chrome.storage.session.remove("sample:"+tabId);
+  await chrome.scripting.executeScript({target:{tabId},func:() => globalThis.stopResearchPicker?.()}).catch(() => {});
+  return {ok:true};
+}
+
+function placeInProject(state, site) {
+  let project = state.projects.find(p => p.name === site.name);
+  if (!project) { project = {id:crypto.randomUUID(),name:site.name,modules:[]}; state.projects.push(project); }
+  if (!state.projects.some(p => p.sites?.includes(site.host))) project.sites = [...(project.sites ?? []),site.host].slice(-20);
+  if (validIcon(site.icon)) project.icon ??= site.icon;
   return project;
 }
 
 export async function saveSample(message,sender,screenshot) {
   const key = "sample:"+sender.tab.id;
   const arm = (await chrome.storage.session.get(key))[key];
-  if (!arm || arm.documentId !== sender.documentId || arm.expires < Date.now()) throw new Error("点选已过期，请重新打开采集工具。");
+  if (!arm || arm.documentId !== sender.documentId || arm.expires < Date.now()) throw new Error("等太久了，请在小窗里重新点「取一个组件」。");
   const {bounds} = message.sample || {};
   if (!Array.isArray(bounds) || bounds.length !== 4 ||
     !bounds.every(n => Number.isFinite(n) && n >= 0 && n <= 1) || bounds[0]>=bounds[2] || bounds[1]>=bounds[3]) throw new Error("采集区域无效。");
@@ -51,32 +47,31 @@ export async function saveSample(message,sender,screenshot) {
     canvas.getContext("2d").drawImage(bitmap,-x,-y);
     crop = await canvas.convertToBlob({type:"image/png"});
   } finally { bitmap.close(); }
+  item.draft = draftFromSample(item);
+  item.confirmedAt = item.at;
   await changeState((state,images) => {
-    const project = placeInProject(state, arm);
+    const project = placeInProject(state, arm.site);
     item.projectId = project.id;
     item.projectName = project.name;
     (state.uiSamples ??= []).push(item);
     images.add(crop,item.id);
   },true);
   await chrome.storage.session.remove(key);
-  await chrome.tabs.create({url:chrome.runtime.getURL("components.html#"+item.id),windowId:sender.tab.windowId});
-  return {ok:true};
+  return {ok:true,id:item.id};
 }
 
 // A7: whole-page inventory of components and global values.
-export async function runInventory(tab, choice) {
-  if (!tab || !/^https?:\/\//.test(tab.url || "")) throw new Error("请在要盘点的网页打开插件。");
-  const target = await resolveProject(choice);
+export async function runInventory(tab, site) {
+  if (!tab || !/^https?:\/\//.test(tab.url || "")) throw new Error("请回到要取色的网页再试。");
   await chrome.scripting.executeScript({target:{tabId:tab.id},files:["component-rules.js","component-inventory.js"]});
   const [result] = await chrome.scripting.executeScript({target:{tabId:tab.id},func:() => globalThis.researchInventory?.()});
   const inventory = cleanInventory(result?.result);
   const record = {id:crypto.randomUUID(),origin:new URL(tab.url).origin,at:new Date().toISOString(),...inventory};
   await changeState(state => {
-    const project = placeInProject(state, target);
+    const project = placeInProject(state, site);
     record.projectId = project.id;
     record.projectName = project.name;
     (state.uiInventories ??= []).push(record);
   });
-  await chrome.tabs.create({url:chrome.runtime.getURL("components.html#inv:"+record.id),windowId:tab.windowId});
-  return {ok:true};
+  return {ok:true,id:record.id};
 }

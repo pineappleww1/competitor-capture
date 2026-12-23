@@ -1,12 +1,11 @@
-import { armPicker, runInventory, saveSample } from "./component-capture.js";
-import { workspaceUrl } from "./ui.js";
-import { changes, createRecordingFlow, finishFlow, locate, readImage, readState, saveCapture } from "./db.js";
+import { armPicker, disarmPicker, runInventory, saveSample } from "./component-capture.js";
+import { changes, createRecordingFlow, finishFlow, locate, readImage, readState, removeFlow, saveCapture } from "./db.js";
+import { hostOf, productName, projectForHost, readSite } from "./site.js";
 import { RECORDER_KEY, readRecorder } from "./recording-state.js";
 import { describeState } from "./state-difference.js";
 
 const PRODUCT_PAGE = /^https?:\/\//i;
-const POPUP = chrome.runtime.getURL("popup.html");
-const WORKSPACE = chrome.runtime.getURL("workspace.html");
+const PANEL = chrome.runtime.getURL("panel.html");
 const badgeTimers = new Map();
 let operations = Promise.resolve();
 const captureAttempts = [];
@@ -53,11 +52,31 @@ async function activeTab(windowId) {
 
 const origin = url => PRODUCT_PAGE.test(url ?? "") ? new URL(url).origin : null;
 const errorText = error => /[a-zA-Z]{3}/.test(error?.message ?? "")
-  ? "截图失败，请回到原网页并重新打开插件授权，或使用快捷键手动补拍。"
+  ? "没截到图。点一下右上角的竞品影档图标，再试一次。"
   : error?.message || "截图失败，请重试。";
 
 // allowLoading: a slow third-party resource keeps a usable page "loading" for many seconds. Only for callers that
 // check the document and the component themselves after the picture (saving a sample).
+// Chrome only lets the page be captured after a click on the toolbar icon that this handler receives.
+// openPanelOnActionClick would swallow that click, and the panel would open without access to the page.
+void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
+chrome.action.onClicked.addListener(tab => {
+  void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+  void chrome.storage.session.set({ iconClick: { tabId: tab.id, at: Date.now() } });
+  void enqueue(() => reopenPage(tab.id)).catch(() => {});
+});
+
+async function siteOf(tab) {
+  const host = hostOf(tab.url);
+  const project = projectForHost(await readState(), host);
+  let page = { title: tab.title };
+  try {
+    const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readSite });
+    if (result?.result) page = result.result;
+  } catch { /* The address and title are enough for a name. */ }
+  return { host, icon: page.icon, name: project?.name ?? productName({ ...page, host }) };
+}
+
 async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immediate = false, allowLoading = false) {
   const moved = now => now?.id !== tab.id || now.url !== expectedUrl || (!allowLoading && now.status === "loading");
   const current = await activeTab(tab.windowId);
@@ -96,10 +115,10 @@ async function capture(tabId, windowId) {
   let tab;
   try {
     tab = await activeTab(windowId);
-    if (!tab || (tabId != null && tabId !== tab.id)) throw new Error("活动标签页已切换，请重新截图。");
+    if (!tab || (tabId != null && tabId !== tab.id)) throw new Error("网页换了，请再点一次。");
     const state = await readState();
-    if (!locate(state, state.recording).flow) throw new Error("请在扩展弹窗选择流程并开始录制。");
-    if (!PRODUCT_PAGE.test(tab.url ?? "")) throw new Error("请在要调研的网页中截图。");
+    if (!locate(state, state.recording).flow) throw new Error("还没开始录制。");
+    if (!PRODUCT_PAGE.test(tab.url ?? "")) throw new Error("这个网页不能截图，请换到要录的网页。");
     const {maskContacts} = await chrome.storage.local.get({maskContacts:true});
     let snapshot;
     try {
@@ -111,7 +130,7 @@ async function capture(tabId, windowId) {
       // Some pages permit visible capture but disallow script injection.
     }
     const shot = await screenshot(tab);
-    if (!shot) throw new Error("网页正在切换，请在页面打开后补拍。");
+    if (!shot) throw new Error("网页还在打开，等它打开后再补。");
     return await save(tab, state.recording, shot, { kind: "manual", snapshot });
   } catch (error) {
     const message = errorText(error);
@@ -138,13 +157,13 @@ async function stopRecorder(recorder) {
     .map(id => disarm(Number(id), recorder.token)));
 }
 
-async function armRecorder(recorder, tabId) {
+async function armRecorder(recorder, tabId, frameId) {
   const track = recorder.tracks[tabId];
   const [injection] = await chrome.scripting.executeScript({ target: { tabId }, files: ["snapshot.js", "recorder.js"] });
   track.documentId = injection.documentId;
   armedDocuments.set(tabId,{documentId:track.documentId,token:recorder.token});
   const { captureMinimumWait, maskContacts } = await chrome.storage.local.get({ captureMinimumWait: 0, maskContacts:true });
-  const reply = await chrome.tabs.sendMessage(tabId, { type: "recorder-arm", minimumWait: captureMinimumWait, maskContacts, token: recorder.token, pendingId: track.pending?.id },
+  const reply = await chrome.tabs.sendMessage(tabId, { type: "recorder-arm", minimumWait: captureMinimumWait, maskContacts, token: recorder.token, pendingId: track.pending?.id, frameId },
     { documentId: injection.documentId });
   if (!reply?.armed) throw new Error("无法连接当前网页，请刷新页面后重试。");
   return reply.view;
@@ -152,27 +171,28 @@ async function armRecorder(recorder, tabId) {
 
 async function startRecorder(message) {
   const tab = await activeTab(message.windowId);
-  if (!tab || tab.id !== message.tabId || !origin(tab.url)) throw new Error("请回到要调研的网页启用自动记录。");
+  if (!tab || tab.id !== message.tabId || !origin(tab.url)) throw new Error("请回到要录的网页再开始。");
   const state = await readState();
-  if (!locate(state, state.recording).flow) throw new Error("请先选择一条正在录制的交互流程。");
-  if (message.flowId && state.recording.flowId !== message.flowId) throw new Error("当前录制流程已切换。");
+  if (!locate(state, state.recording).flow) throw new Error("还没开始录制。");
+  if (message.flowId && state.recording.flowId !== message.flowId) throw new Error("录制已经换了一条。");
   const prior = await readRecorder();
   if (prior?.recording.sessionId === state.recording.sessionId && prior.tracks?.[tab.id]) {
     await reopenPage(tab.id);
     return { auto: true };
   }
   if (Object.values(prior?.tracks ?? {}).some(track => track.pending)) {
-    throw new Error("原流程有截图待保存，请回到录制页或先关闭自动记录。");
+    throw new Error("上一个网页还有一张图没存完，稍等一下再试。");
   }
   const track = { url: tab.url, pending: null };
   const recorder = { tracks: { [tab.id]: track }, recording: state.recording, token: crypto.randomUUID() };
   await stopRecorder(prior);
   try {
-    const view = await armRecorder(recorder, tab.id);
+    const eventId = `start-${recorder.token}`;
+    const view = await armRecorder(recorder, tab.id, eventId);
     const first = await screenshot(tab, tab.url, true);
-    if (!first) throw new Error("页面仍在加载，请打开页面后重试。");
+    if (!first) throw new Error("网页还在打开，等它打开后再开始。");
     track.lastView = view;
-    await save(tab, state.recording, first, { kind: "baseline", snapshot:view.snapshot, heading: view.heading,
+    await save(tab, state.recording, first, { kind: "baseline", eventId, snapshot:view.snapshot, heading: view.heading,
       section: sectionOf(view), action: "自动录制起点", result: "开始记录时的页面状态" });
     await writeRecorder(recorder);
     return { auto: true };
@@ -250,7 +270,7 @@ async function receivePage(message, sender) {
     if (open) after = {...after,openMenuKey:open.key};
     const details = await describeState(pending, after, null, null, false);
     await save(tab, recorder.recording, shot ?? {image:null,metadata:{url:after.url,title:after.title,at:new Date().toISOString()}},
-      {...details, eventId:pending.id, result:details.result.slice(0,145)+" · 未等稳定（后续操作打断）"+(uncertain ? " · 可能含下一次按下后的变化" : "")+(shot?.early ? " · 展开早期画面" : ""),
+      {...details, eventId:pending.id, ...(pending.target && {click:pending.target}), result:details.result.slice(0,145)+" · 未等稳定（后续操作打断）"+(uncertain ? " · 可能含下一次按下后的变化" : "")+(shot?.early ? " · 展开早期画面" : ""),
         imageStatus:shot ? "captured" : "missing", ...(!shot && {imageReason:previews.get(pending.id)?.reason || "下一次操作前未取得可验证的画面"}), snapshot:after.snapshot,heading:after.heading,section:sectionOf(after),kind:"auto"});
     track.lastView=after;
     track.pending=null;
@@ -279,7 +299,7 @@ async function receivePage(message, sender) {
       }
       await interrupted(message.before, preview || (check?.current ? frame.shot : null), preview ? preview.uncertain : check?.uncertain);
     }
-    track.pending = { id: message.id, at: Date.now(), actions:[message.action],blank:message.blank,
+    track.pending = { id: message.id, at: Date.now(), actions:[message.action],blank:message.blank,target:message.target,
       previousSnapshot:track.lastView?.url === message.before.url ? track.lastView.snapshot : undefined, before:message.before };
     await writeRecorder(recorder);
     return;
@@ -299,7 +319,8 @@ async function receivePage(message, sender) {
     const details = await describeState(track.pending, message.after, previous, shot.image, message.timedOut);
     const blankUnchanged = track.pending.blank && details.result === "相较上一张，未检测到明显画面变化"
       && snapshotKey(track.pending.before.snapshot) === snapshotKey(message.after.snapshot);
-    await save(tab, recorder.recording, shot, { ...details, extraOnly:blankUnchanged, eventId:message.id, snapshot:message.after.snapshot, heading: message.after.heading,
+    await save(tab, recorder.recording, shot, { ...details, extraOnly:blankUnchanged, eventId:message.id,
+      ...(track.pending.target && { click: track.pending.target }), snapshot:message.after.snapshot, heading: message.after.heading,
       section: sectionOf(message.after), kind: "auto" });
     track.lastView = message.after;
     track.pending = null;
@@ -319,7 +340,7 @@ async function reopenPage(tabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab || tab.status === "loading") return;
   try {
-    if (!origin(tab.url)) throw new Error("此页尚无截图权限。请在目标网页打开插件并允许跨页记录。");
+    if (!origin(tab.url)) throw new Error("换到新网站了，点一下右上角的图标接着录。");
     if (tab.url !== track.url) {
       track.pending ??= navigationStep(track, "页面跳转");
       track.url = tab.url;
@@ -335,24 +356,51 @@ async function reopenPage(tabId) {
   }
 }
 
+async function panelTab(message) {
+  const tab = await activeTab(message.windowId);
+  if (tab?.id !== message.tabId || !origin(tab?.url)) throw new Error("请回到要录的网页再试。");
+  return tab;
+}
+
+const panelActions = {
+  "capture": message => capture(message.tabId, message.windowId),
+  "start-auto": startRecorder,
+  async "record"(message) {
+    const tab = await panelTab(message);
+    const recorder = await readRecorder();
+    if (Object.values(recorder?.tracks ?? {}).some(track => track.pending)) throw new Error("上一步截图还没存完，稍等一下再开始。");
+    const site = await siteOf(tab);
+    const ids = await createRecordingFlow(site.name, "", "", "", site);
+    try {
+      await startRecorder({ ...message, flowId: ids.flowId });
+    } catch (error) {
+      // Nothing was captured, so do not leave an empty recording behind.
+      await removeFlow(ids.flowId).catch(() => {});
+      throw error;
+    }
+    return { ok: true, ...ids };
+  },
+  async "finish"(message) {
+    const recorder = await readRecorder();
+    if (recorder?.recording.flowId === message.scope.flowId) {
+      if (!message.force && Object.values(recorder.tracks ?? {}).some(track => track.pending && !track.error)) return { pending: true };
+      await stopRecorder(recorder);
+    }
+    return { ok: true, ...await finishFlow(message.scope) };
+  },
+  async "arm-picker"(message) {
+    const tab = await panelTab(message);
+    return armPicker(tab, await siteOf(tab));
+  },
+  "disarm-picker": message => disarmPicker(message.tabId),
+  async "ui-inventory"(message) {
+    const tab = await panelTab(message);
+    return runInventory(tab, await siteOf(tab));
+  }
+};
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return false;
-  if (message?.type === "arm-picker" && sender.url === POPUP) {
-    void enqueue(async () => {
-      const tab = await activeTab(message.windowId);
-      if (tab?.id !== message.tabId) throw new Error("请返回原网页。");
-      return armPicker(tab,{projectId:message.projectId,newProject:message.newProject});
-    }).then(reply,error => reply({error:error.message}));
-    return true;
-  }
-  if (message?.type === "ui-inventory" && sender.url === POPUP) {
-    void enqueue(async () => {
-      const tab = await activeTab(message.windowId);
-      if (tab?.id !== message.tabId) throw new Error("请返回原网页。");
-      return runInventory(tab,{projectId:message.projectId,newProject:message.newProject});
-    }).then(reply,error => reply({error:error.message}));
-    return true;
-  }
   if (message?.type === "save-ui-sample" && sender.tab && sender.frameId === 0 && PRODUCT_PAGE.test(sender.url)) {
     void enqueue(() => saveSample(message,sender,screenshot)).then(reply,error => reply({error:error.message}));
     return true;
@@ -368,44 +416,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     void enqueue(() => receivePage(message, sender)).then(result => reply(result ?? {}), () => reply({}));
     return true;
   }
-  const extensionPage = sender.url?.split(/[?#]/)[0];
-  if (extensionPage !== POPUP && extensionPage !== WORKSPACE) return false;
-  const types = ["create-and-record", "archive-and-open", "capture", "start-auto", "stop-auto", "prepare-finish"];
-  if (!types.includes(message?.type)) return false;
-  void enqueue(async () => {
-    if (message.type === "capture") return capture(message.tabId, message.windowId);
-    if (message.type === "start-auto") return startRecorder(message);
-    const recorder = await readRecorder();
-    if (message.type === "create-and-record") {
-      const tab = await activeTab(message.windowId);
-      if (tab?.id !== message.tabId || !origin(tab?.url)) throw new Error("请在要调研的网页中新建流程。");
-      if (Object.values(recorder?.tracks ?? {}).some(track => track.pending)) throw new Error("上一步截图正在保存，请稍后再新建流程。");
-      const ids = await createRecordingFlow(message.project, message.module, message.flow, message.goal);
-      try {
-        await startRecorder({ ...message, flowId: ids.flowId });
-      } catch (error) {
-        return { created: true, error: "流程已创建。自动录制未开启：" + errorText(error) };
-      }
-      return { created: true };
-    }
-    if (message.type === "prepare-finish" || message.type === "archive-and-open") {
-      if (recorder?.recording.flowId === message.flowId) {
-        if (Object.values(recorder.tracks ?? {}).some(track => track.pending)) {
-          throw new Error("还有一次点击正在等待截图，请查看待录制页面，保存后再归档；也可关闭自动记录后归档现有步骤。");
-        }
-        await stopRecorder(recorder);
-      }
-      if (message.type === "archive-and-open") {
-        const ids = await finishFlow(message.scope);
-        const url = new URL(workspaceUrl(ids));
-        url.searchParams.set("archived", "1");
-        await chrome.tabs.create({ url: url.href, windowId: message.windowId });
-      }
-    } else if (recorder?.tracks?.[message.tabId]) {
-      await stopRecorder(recorder);
-    }
-    return { ok: true };
-  }).then(reply, error => reply({ error: errorText(error) }));
+  if (sender.url?.split(/[?#]/)[0] !== PANEL || !Object.hasOwn(panelActions, message?.type)) return false;
+  void enqueue(() => panelActions[message.type](message)).then(reply, error => reply({ error: errorText(error) }));
   return true;
 });
 

@@ -1,186 +1,200 @@
-import {readState,readImage,changeState,changes} from "./db.js";
-import {draftFromSample,rulesPrompt,sampleName,cleanTokens,KIND_NAMES} from "./component-model.js";
-import {componentArchive} from "./component-export.js";
-import {downloadArchive} from "./archive.js";
-import {ask as askDialog} from "./component-ask.js";
-const $ = id => document.getElementById(id);
-let item, inventory, imageUrl, turn = 0;
-const INVENTORY_NAMES = {primary:"主色",textColors:"文字颜色（由深到浅）",pageBackground:"页面底色",cardBackground:"卡片底色",borderColors:"边框色",
-  radii:"圆角",shadows:"阴影",fontSizes:"字号",lineHeights:"行高",fontFamilies:"字体",spacings:"间距（内边距和 gap）"};
-const COMPONENT_NAMES = {...KIND_NAMES,card:"卡片",form:"表单",menu:"菜单",breadcrumb:"面包屑",checkbox:"多选框",radio:"单选框",switch:"开关",datepicker:"日期选择"};
-const cell = (text, className) => { const td = document.createElement("td"); td.textContent = text; if (className) td.className = className; return td; };
+import { changeState, removeSample, restoreSample } from "./db.js";
+import { KIND_NAMES, PART_NAMES, PROPS, PROP_NAMES, STATE_NAMES, cleanTokens, draftFromSample, hexColor, mainValues, readable, rulesPrompt, sampleName, tokenRows } from "./component-model.js";
+import { componentArchive } from "./component-export.js";
+import { downloadArchive } from "./archive.js";
+import { askDelete, askForm } from "./dialogs.js";
+import { appIcon, attempt, copyText, dayName, h, iconButton, openMenu, shot, toast } from "./ui.js";
 
-function catalog(samples, inventories) {
-  const nav = $("catalog");
-  nav.replaceChildren();
-  const groups = new Map();
-  for (const record of [...samples, ...inventories]) {
-    const key = record.projectId;
-    if (!groups.has(key)) groups.set(key, {name:record.projectName, samples:[], inventories:[]});
-    (record.options || record.texts || record.tokens ? groups.get(key).samples : groups.get(key).inventories).push(record);
-  }
-  for (const group of groups.values()) {
-    const section = document.createElement("section");
-    const h = document.createElement("h2");
-    h.textContent = group.name;
-    section.append(h);
-    // Confirmed first, then pending, newest first inside each.
-    const ordered = [...group.samples].reverse().sort((a,b) => Number(Boolean(b.confirmedAt)) - Number(Boolean(a.confirmedAt)));
-    for (const record of ordered) section.append(entry(record.id, sampleName(record), KIND_NAMES[record.kind || "select"] + (record.confirmedAt ? "" : " · 待确认"), !record.confirmedAt, record.id === item?.id));
-    for (const record of [...group.inventories].reverse()) section.append(entry("inv:"+record.id, "盘点 · "+record.title, new Date(record.at).toLocaleDateString(), false, record.id === inventory?.id));
-    nav.append(section);
-  }
-  if (!groups.size) nav.textContent = "暂无样本";
-}
-function entry(hash, name, tag, pending, current) {
-  const b = document.createElement("button");
-  b.className = "button quiet";
-  b.type = "button";
-  const label = document.createElement("span");
-  label.textContent = name;
-  const kind = document.createElement("span");
-  kind.className = "kind" + (pending ? " pending" : "");
-  kind.textContent = tag;
-  b.append(label, kind);
-  b.title = name;
-  b.setAttribute("aria-current",String(current));
-  b.onclick = () => {location.hash = hash;};
-  return b;
-}
+const VALUE_NAMES = { primary: "主色", textColors: "文字颜色", pageBackground: "页面底色", cardBackground: "卡片底色", borderColors: "边框色",
+  radii: "圆角", shadows: "阴影", fontSizes: "字号", lineHeights: "行高", fontFamilies: "字体", spacings: "间距" };
+const FOUND_NAMES = { ...KIND_NAMES, card: "卡片", form: "表单", menu: "菜单", breadcrumb: "面包屑", checkbox: "多选框", radio: "单选框", switch: "开关", datepicker: "日期选择" };
+const COLOR_KEYS = ["primary", "textColors", "borderColors", "cardBackground", "pageBackground"];
 
-async function render() {
-  const seq = ++turn;
-  const state = await readState();
-  if (seq !== turn) return;
-  const items = state.uiSamples || [];
-  const inventories = state.uiInventories || [];
-  const hash = decodeURIComponent(location.hash.slice(1));
-  const selectedInventory = hash.startsWith("inv:") ? inventories.find(x => x.id === hash.slice(4)) : null;
-  const selected = selectedInventory ? null : items.find(x => x.id === hash) || (hash.startsWith("inv:") ? null : items.at(-1));
-  if (selected?.id !== item?.id) { $("chosen").textContent = ""; $("status").textContent = ""; $("rules-text").value = selected?.rules || ""; }
-  item = selected;
-  inventory = selectedInventory || (!item && !hash ? inventories.at(-1) : null);
-  catalog(items, inventories);
-  $("detail").hidden = !item;
-  $("inventory").hidden = !inventory;
-  $("empty").hidden = Boolean(item || inventory);
-  if (inventory) renderInventory(inventory);
-  if (!item) return;
-  const kind = item.kind || "select";
-  // Old samples stored eight flat tokens; normalise for display only.
-  const base = item.draft || draftFromSample(item);
-  const draft = {...base, tokens:cleanTokens(base.tokens || item.tokens, kind)};
-  $("source").textContent = item.projectName + " / " + item.origin + " · " + KIND_NAMES[kind] + " · " + new Date(item.at).toLocaleString();
-  $("title").textContent = sampleName(item);
-  $("options-box").hidden = kind !== "select" && !item.texts?.length;
-  $("options").replaceChildren(...(item.options || item.texts || []).map(text => {const li = document.createElement("li"); li.textContent=text; return li;}));
-  $("options-box").querySelector("summary").textContent = kind === "select" ? `采集到的选项（${item.options.length} 项）` : "采集到的文字";
-  $("collected").textContent = kind === "select" ? (item.flags?.virtual ? `虚拟列表，已滚动收集 ${item.options.length} 项。` : item.flags?.scrolled ? `已滚动收集 ${item.options.length} 项。` : `共 ${item.options.length} 项。`) : "";
-  $("preview").hidden = kind !== "select";
-  $("spec-demo").hidden = kind === "select";
-  if (kind === "select") $("preview").config = {...draft, showLabel:false};
-  else { $("spec-demo").view = "demo"; $("spec-demo").config = draft; }
-  $("spec-table").view = "table";
-  $("spec-table").config = {...draft, kind};
-  $("description").textContent = item.confirmedAt ? (draft.description || "已加入组件库。") : "预览直接由采集到的数值生成，核对无误后确认入库。";
-  $("confirm").hidden = Boolean(item.confirmedAt);
-  $("export").hidden = !item.confirmedAt;
-  $("rules-view").hidden = !item.rules;
-  $("rules").textContent = item.rules || "";
-  $("local").hidden = !globalThis.LanguageModel;
-  const blob = await readImage(item.id);
-  if (seq !== turn) return;
-  if (imageUrl) URL.revokeObjectURL(imageUrl);
-  imageUrl = blob ? URL.createObjectURL(blob) : "";
-  if (imageUrl) $("capture").src=imageUrl;
-  else $("capture").removeAttribute("src");
-}
-
-function renderInventory(record) {
-  $("inv-source").textContent = record.projectName + " / " + record.origin + record.path + " · " + new Date(record.at).toLocaleString() + ` · 扫描 ${record.scanned} 个元素`;
-  $("inv-title").textContent = "盘点 · " + record.title;
-  $("inv-components").replaceChildren(...record.components.map(c => {
-    const tr = document.createElement("tr");
-    tr.append(cell(COMPONENT_NAMES[c.kind] || c.kind), cell(String(c.count)), cell(c.selector, "ev"));
-    return tr;
-  }));
-  const rows = [];
-  for (const [key, name] of Object.entries(INVENTORY_NAMES)) {
-    (record.values[key] || []).forEach((v, i) => {
-      const tr = document.createElement("tr");
-      const value = cell(v.value);
-      if (/^(#|rgb)/.test(v.value)) { const chip = document.createElement("span"); chip.className = "chip"; chip.style.background = v.value; value.prepend(chip); }
-      tr.append(cell(i ? "" : name), value, cell(String(v.count)), cell(v.selector, "ev"));
-      rows.push(tr);
-    });
-  }
-  $("inv-values").replaceChildren(...rows);
-}
-
-function act(id, fn) {
-  $(id).onclick = async () => {
-    const button = $(id);
-    button.disabled = true;
-    try { $("status").textContent = ""; await fn(item); }
-    catch (err) { $("status").textContent = err.message; }
-    finally { button.disabled = false; }
-  };
-}
-const ask = (title, text, value) => askDialog($("ask"), {title, text, value});
-async function editSample(id, edit) {
-  await changeState(state => {
-    const current = state.uiSamples?.find(x => x.id === id);
-    if (!current) throw new Error("样本已被删除。");
-    edit(current, state);
-  });
-  await render();
-}
-
-act("confirm",async sample => {
-  await editSample(sample.id, current => {
-    current.draft = draftFromSample(current);
-    current.confirmedAt ??= new Date().toISOString();
-  });
-  $("status").textContent = "已加入我的组件库，可以导出给其他原型使用。";
-});
-act("export",async sample => downloadArchive(await componentArchive(sample)));
-act("rename",async sample => {
-  const name = await ask("重命名组件", "名称会用在组件库、导出包和组件清单里。", sampleName(sample));
-  if (!name) return;
-  if (name.length > 80) throw new Error("名称最多 80 字。");
-  await editSample(sample.id, current => { current.title = name; if (current.draft) current.draft.name = name; });
-});
-act("delete",async sample => {
-  if (!await ask("删除这个样本？", `「${sampleName(sample)}」和它的截图会从本机组件库删除，无法撤销。已导出的文件不受影响。`)) return;
-  await changeState((state, images) => {
-    state.uiSamples = (state.uiSamples || []).filter(x => x.id !== sample.id);
-    images.delete(sample.id);
-  }, true);
-  location.hash = "";
-  await render();
-});
-$("inv-delete").onclick = async () => {
-  const record = inventory;
-  if (!record || !await ask("删除这次盘点？", `「${record.title}」的盘点结果会从本机删除，无法撤销。`)) return;
-  await changeState(state => { state.uiInventories = (state.uiInventories || []).filter(x => x.id !== record.id); });
-  location.hash = "";
-  await render();
+export const componentProjects = lib => {
+  const used = new Set([...(lib.uiSamples ?? []), ...(lib.uiInventories ?? [])].map(item => item.projectId));
+  return lib.projects.filter(project => used.has(project.id));
 };
-act("copy",async sample => {await navigator.clipboard.writeText(rulesPrompt(sample));$("status").textContent="已复制。请连同左侧截图一起发给 AI，再把回答粘贴到下面。";});
-act("save-rules",async sample => {
-  const rules = $("rules-text").value.trim().slice(0, 4000);
-  await editSample(sample.id, current => { if (rules) current.rules = rules; else delete current.rules; if (current.draft) { if (rules) current.draft.rules = rules; else delete current.draft.rules; } });
-  $("status").textContent = rules ? "使用规则已保存。" : "已清空使用规则。";
-});
-act("local",async sample => {
-  const api = globalThis.LanguageModel;
-  if (!api || await api.availability({}) === "unavailable") throw new Error("本机模型不可用，可以复制指令交给其他 AI。");
-  $("status").textContent = "正在用本机模型写使用规则…";
-  const session = await api.create({});
-  try { $("rules-text").value = (await session.prompt(rulesPrompt(sample))).slice(0, 4000); $("status").textContent = "已生成，核对后点「保存规则」。"; }
-  finally { session.destroy(); }
-});
-$("preview").addEventListener("value-change",e => {$("chosen").textContent = "已选 "+e.detail.value;});
-changes.onmessage = render;
-window.addEventListener("hashchange",render);
-void render().catch(err => {$("status").textContent=err.message;});
+const ownerOf = (lib, item) => lib.projects.find(project => project.id === item.projectId) ?? { name: item.projectName };
+
+// ---- The wall ------------------------------------------------------------------------
+
+export function componentsPage(container, ctx, chips) {
+  const { lib, route, query } = ctx;
+  const mine = item => !route.product || item.projectId === route.product;
+  const has = (...words) => !query || words.join(" ").toLowerCase().includes(query);
+  const samples = (lib.uiSamples ?? []).filter(mine).toReversed()
+    .filter(item => has(sampleName(item), item.projectName, KIND_NAMES[item.kind || "select"]));
+  // Later scans of the same page replace earlier ones on the wall.
+  const latest = new Map((lib.uiInventories ?? []).filter(mine).map(item => [item.projectId + item.origin + item.path, item]));
+  const inventories = [...latest.values()].toReversed().filter(item => has(item.title, item.projectName, "颜色 字号 字体"));
+  const open = id => ctx.go({ ...route, comp: id });
+
+  const blocks = Object.keys(KIND_NAMES).map(kind => [kind, samples.filter(item => (item.kind || "select") === kind)]).filter(([, list]) => list.length)
+    .map(([kind, list]) => h("section", {}, h("h2", {}, KIND_NAMES[kind]), h("div", { class: "grid", style: "--col:250px;gap:26px 18px" }, list.map(item =>
+      h("button", { class: "comp", onclick: () => open(item.id) }, h("span", { class: "tile" }, shot(item, 0)),
+        h("span", { class: "owner" }, appIcon(ownerOf(lib, item), 20), h("strong", {}, sampleName(item))))))));
+  if (inventories.length) {
+    const owner = item => h("div", { class: "owner" }, appIcon(ownerOf(lib, item), 20), h("strong", {}, ownerOf(lib, item).name), h("small", {}, item.title),
+      h("button", { class: "pill", onclick: () => open(item.id) }, "全部数值"));
+    blocks.push(h("section", {}, h("h2", {}, "颜色"), h("div", { class: "grid", style: "--col:360px" }, inventories.map(item => {
+      const colors = [...new Set(COLOR_KEYS.flatMap(key => item.values[key] ?? []).map(value => hexColor(value.value)).filter(value => /^#\w{6}$/.test(value)))].slice(0, 9);
+      return h("div", {}, h("div", { class: "palette" }, colors.map(color => h("button", { style: `background:${color}`, "aria-label": `复制颜色 ${color}`, title: color,
+        onclick: () => copyText(color, `已复制 ${color}`) }))), owner(item));
+    }))), h("section", {}, h("h2", {}, "字体"), h("div", { class: "grid", style: "--col:360px" }, inventories.map(item => {
+      const family = item.values.fontFamilies?.[0]?.value ?? "";
+      const sizes = (item.values.fontSizes ?? []).map(value => value.value).toSorted((a, b) => parseFloat(b) - parseFloat(a)).slice(0, 5);
+      return h("div", {}, h("div", { class: "type" }, h("strong", {}, family.split(",")[0].replace(/["']/g, "") || "没读到字体"),
+        h("div", { class: "sizes" }, sizes.map(size => h("div", {}, h("div", { style: `font-size:${Math.min(56, parseFloat(size))}px;font-family:${family.replace(/[;{}]/g, "")}` }, "文字"),
+          h("small", { class: "muted" }, size))))), owner(item));
+    }))));
+  }
+  const main = h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, "组件")), chips,
+    blocks.length ? h("div", { class: "blocks" }, blocks)
+      : h("p", { class: "none" }, query ? "没有找到" : "在网页上打开小窗，点「取一个组件」，就会收到这里"));
+  container.replaceChildren(main);
+}
+
+// ---- One component -------------------------------------------------------------------
+
+let drawer = null;   // { dialog, key }
+
+export function closeComponent() {
+  if (!drawer) return;
+  const { dialog } = drawer;
+  drawer = null;
+  dialog.close();
+  dialog.remove();
+}
+
+export function openComponent(id, ctx) {
+  const sample = ctx.lib.uiSamples?.find(item => item.id === id);
+  const inventory = sample ? null : ctx.lib.uiInventories?.find(item => item.id === id);
+  if (!sample && !inventory) {
+    closeComponent();
+    return ctx.go({ ...ctx.route, comp: "" }, true);
+  }
+  const key = JSON.stringify(sample ?? inventory);
+  if (drawer?.key === key) return;
+  if (!drawer) {
+    const dialog = h("dialog", { class: "drawer", "aria-label": "组件详情", tabindex: "-1" });
+    const leave = () => ctx.back({ ...ctx.route, comp: "" });
+    dialog.addEventListener("cancel", event => { event.preventDefault(); leave(); });
+    dialog.addEventListener("pointerdown", event => { if (event.target === dialog && event.clientX < dialog.getBoundingClientRect().left) leave(); });
+    document.body.append(dialog);
+    drawer = { dialog, leave };
+    dialog.showModal();
+    dialog.focus();
+  }
+  drawer.key = key;
+  const toastBox = drawer.dialog.querySelector(".toast");
+  drawer.dialog.replaceChildren(...(sample ? sampleDetail(sample, ctx) : inventoryDetail(inventory, ctx)), ...(toastBox ? [toastBox] : []));
+}
+
+const head = (item, ctx, items) => h("div", { class: "head" }, appIcon(ownerOf(ctx.lib, item), 28),
+  h("span", { class: "muted" }, `${ownerOf(ctx.lib, item).name} · ${dayName(item.at)}`),
+  iconButton("more", "更多", event => openMenu(event.currentTarget, items)), iconButton("close", "关闭", drawer.leave));
+
+const valueList = rows => h("dl", { class: "values" }, rows.map(row => h("div", {}, h("dt", {}, row.name),
+  h("dd", {}, row.color && h("span", { class: "swatch", style: `background:${row.value}` }), row.value))));
+
+async function edit(id, change, ctx) {
+  await changeState(state => {
+    const current = state.uiSamples?.find(item => item.id === id);
+    if (!current) throw new Error("这个组件已经不在了。");
+    // Samples kept from before 2.0 may still lack the ready-to-export form.
+    current.draft ??= draftFromSample(current);
+    current.confirmedAt ??= current.at;
+    change(current);
+  });
+  await ctx.refresh();
+}
+
+function componentText(sample) {
+  return [`${ownerOfText(sample)}${sampleName(sample)}（${KIND_NAMES[sample.kind || "select"]}）`,
+    ...mainValues(sample).map(row => `- ${row.name}：${row.value}`),
+    sample.options?.length ? `- 选项：${sample.options.slice(0, 40).join("、")}${sample.options.length > 40 ? ` 等 ${sample.options.length} 项` : ""}` : "",
+    sample.rules ? `使用规则：\n${sample.rules}` : ""].filter(Boolean).join("\n");
+}
+const ownerOfText = sample => sample.projectName ? `${sample.projectName}：` : "";
+
+function sampleDetail(sample, ctx) {
+  const kind = sample.kind || "select";
+  const base = sample.draft || draftFromSample(sample);
+  const draft = { ...base, kind, tokens: cleanTokens(base.tokens || sample.tokens, kind) };
+  const texts = sample.options ?? [];
+  const more = h("details", {}, h("summary", {}, "按这些数值画一个"));
+  more.addEventListener("toggle", () => {
+    if (!more.open || more.children.length > 1) return;
+    const demo = document.createElement(kind === "select" ? "research-select" : "research-spec");
+    if (kind !== "select") demo.view = "demo";
+    demo.config = kind === "select" ? { ...draft, showLabel: false } : draft;
+    more.append(demo);
+  });
+  const all = h("details", {}, h("summary", {}, "全部数值"));
+  all.addEventListener("toggle", () => {
+    if (!all.open || all.children.length > 1) return;
+    all.append(h("table", {}, h("tbody", {}, tokenRows(draft.tokens).filter(row => row.part !== "accent" && row.source !== "fallback").map(row =>
+      h("tr", {}, h("td", { class: "muted" }, `${PART_NAMES[row.part] ?? row.part} · ${STATE_NAMES[row.state]}`), h("td", { class: "muted" }, PROP_NAMES[row.prop] ?? row.prop),
+        h("td", {}, h("span", { class: "owner", style: "margin:0" }, PROPS[row.prop] === "color" && h("span", { class: "swatch", style: `background:${row.value}` }), readable(row.prop, row.value) || "透明")))))));
+  });
+  const rules = h("textarea", { class: "field", rows: "5", maxlength: "4000", "aria-label": "使用规则", placeholder: "把 AI 的回答粘贴到这里", value: sample.rules ?? "" });
+  return [
+    head(sample, ctx, [
+      { label: "导出组件", run: () => attempt(async () => {
+        const ready = { ...sample, draft: sample.draft ?? draftFromSample(sample), confirmedAt: sample.confirmedAt ?? sample.at };
+        await downloadArchive(await componentArchive(ready));
+        toast("已导出");
+      }) },
+      { label: "改名", run: () => askForm({ title: "给组件改名", fields: [{ name: "name", label: "名字", value: sampleName(sample) }], save: async ({ name }) => {
+        name = name.trim();
+        if (!name) throw new Error("名字不能空着。");
+        await edit(sample.id, item => { item.title = name; item.draft.name = name; }, ctx);
+      } }) },
+      { label: "删除组件", danger: true, run: () => attempt(async () => {
+        const removed = await removeSample(sample.id);
+        closeComponent();
+        ctx.go({ ...ctx.route, comp: "" }, true);
+        await ctx.refresh();
+        toast("已删除", { label: "撤销", run: async () => { await restoreSample(removed); await ctx.refresh(); } });
+      }) }
+    ]),
+    h("div", { class: "sample-tile" }, shot(sample, 0, sampleName(sample))),
+    h("h1", {}, sampleName(sample)),
+    valueList(mainValues(sample)),
+    texts.length ? h("details", {}, h("summary", {}, `${texts.length} 个选项`), h("pre", { class: "muted" }, texts.join("\n"))) : null,
+    more, all,
+    h("details", { open: Boolean(sample.rules) }, h("summary", {}, "使用规则"),
+      rules,
+      h("button", { class: "pill", onclick: event => attempt(async () => {
+        const text = rules.value.trim().slice(0, 4000);
+        await edit(sample.id, item => { if (text) item.rules = item.draft.rules = text; else { delete item.rules; delete item.draft.rules; } }, ctx);
+        toast("已保存");
+      }, event.currentTarget) }, "保存"), " ",
+      h("button", { class: "pill", onclick: () => copyText(rulesPrompt(sample), "已复制，连同组件图一起发给 AI") }, "让 AI 写")),
+    h("div", { class: "foot" }, h("button", { class: "pill big go", onclick: () => copyText(componentText(sample), "已复制这个组件的数值") }, "复制给 AI"))
+  ].filter(Boolean);
+}
+
+function inventoryDetail(item, ctx) {
+  const rows = Object.entries(VALUE_NAMES).flatMap(([key, name]) => (item.values[key] ?? []).map((value, index) => ({ key, name: index ? "" : name, ...value })));
+  const text = [`${item.projectName}：${item.title} 的颜色和字号`,
+    ...Object.entries(VALUE_NAMES).filter(([key]) => item.values[key]?.length).map(([key, name]) => `- ${name}：${item.values[key].map(value => hexColor(value.value) || value.value).join("、")}`)].join("\n");
+  return [
+    head(item, ctx, [{ label: "删除", danger: true, run: () => askDelete({ title: "删除这份颜色和字号？", text: `「${item.title}」的结果会删掉，删掉后找不回来。`, run: async () => {
+      await changeState(state => { state.uiInventories = (state.uiInventories ?? []).filter(entry => entry.id !== item.id); });
+      closeComponent();
+      ctx.go({ ...ctx.route, comp: "" }, true);
+      await ctx.refresh();
+      toast("已删除");
+    } }) }]),
+    h("h1", {}, item.title),
+    h("table", {}, h("tbody", {}, rows.map(row => {
+      const color = /^(#|rgb)/.test(row.value) && hexColor(row.value);
+      return h("tr", {}, h("td", { class: "muted" }, row.name), h("td", {}, h("span", { class: "owner", style: "margin:0" }, color && h("span", { class: "swatch", style: `background:${row.value}` }), color || row.value)),
+        h("td", { class: "muted" }, `${row.count} 处`));
+    }))),
+    item.components.length ? h("details", {}, h("summary", {}, "这个网页上有什么"),
+      h("table", {}, h("tbody", {}, item.components.map(entry => h("tr", {}, h("td", {}, FOUND_NAMES[entry.kind] || entry.kind), h("td", { class: "muted" }, `${entry.count} 个`)))))) : null,
+    h("div", { class: "foot" }, h("button", { class: "pill big go", onclick: () => copyText(text, "已复制颜色和字号") }, "复制给 AI"))
+  ].filter(Boolean);
+}

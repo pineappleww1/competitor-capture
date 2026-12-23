@@ -1,4 +1,4 @@
-// Runs in the isolated world of the page explicitly chosen from the extension popup.
+// Runs in the isolated world of the page explicitly chosen from the side panel.
 // Needs component-rules.js and snapshot.js (competitorSnapshot.fieldLabel) injected first.
 (() => {
   globalThis.stopResearchPicker?.();
@@ -31,24 +31,24 @@
   bar.style.cssText = "all:initial;position:fixed;right:16px;top:16px;z-index:2147483647";
   const shadow = bar.attachShadow({ mode: "closed" });
   const panel = document.createElement("div");
-  panel.style.cssText = "display:flex;align-items:center;gap:10px;max-width:520px;background:#183d33;color:white;font:14px system-ui;padding:12px 16px;border-radius:8px;box-shadow:0 3px 16px #0003";
+  panel.style.cssText = "display:flex;align-items:center;gap:10px;max-width:520px;background:#16211c;color:white;font:15px system-ui;padding:8px 8px 8px 20px;border-radius:28px;box-shadow:0 6px 28px #0004";
   const note = document.createElement("span");
   note.style.cssText = "flex:1;min-width:0";
   const save = document.createElement("button");
-  save.textContent = "保存样本";
+  save.textContent = "收进组件库";
   save.disabled = true;
   const cancel = document.createElement("button");
   cancel.textContent = "取消";
   for (const button of [save, cancel]) {
     button.type = "button";
-    button.style.cssText = "padding:5px 10px;border-radius:4px;border:1px solid #b9c8be;font:inherit;cursor:pointer;flex:none";
+    button.style.cssText = "min-height:40px;padding:0 16px;border-radius:20px;border:0;font:inherit;font-weight:600;cursor:pointer;flex:none;background:"+(button===save?"#fff;color:#16211c":"transparent;color:#fff");
   }
   panel.append(note, save, cancel);
   shadow.append(panel);
   const glass = document.createElement("div");
-  glass.style.cssText = "all:initial;position:fixed;z-index:2147483646;pointer-events:none;outline:2px solid #1f8a70;background:rgba(31,138,112,.08);display:none";
+  glass.style.cssText = "all:initial;position:fixed;z-index:2147483646;pointer-events:none;outline:2px solid #d9431f;background:rgba(217,67,31,.08);display:none";
   const tagEl = document.createElement("span");
-  tagEl.style.cssText = "all:initial;position:absolute;left:0;top:-22px;background:#1f8a70;color:#fff;font:12px system-ui;padding:2px 6px;border-radius:3px;white-space:nowrap";
+  tagEl.style.cssText = "all:initial;position:absolute;left:0;top:-22px;background:#d9431f;color:#fff;font:12px system-ui;padding:2px 8px;border-radius:6px;white-space:nowrap";
   glass.append(tagEl);
   document.documentElement.append(bar, glass);
   const ours = e => e.composedPath().some(n => n === bar || n === glass);
@@ -56,7 +56,7 @@
   const controller = new AbortController();
   const signal = controller.signal;
   let picked = null, timer, stable = "", since = 0, saving = false, hoverSnap = null, blockUntilClick = false, failure = "";
-  const idle = "把鼠标移到要采集的组件上并点击；下拉框请直接点开。Esc 退出";
+  const idle = "点一下你想要的按钮或输入框，下拉框直接点开";
   note.textContent = idle;
 
   // ---- Helpers -------------------------------------------------------------
@@ -667,8 +667,10 @@
     delete globalThis.stopResearchPicker;
     delete globalThis.verifyResearchSample;
   }
+  // The side panel is waiting for a component; tell it the user gave up.
+  const leave = () => { stop(); void chrome.runtime.sendMessage({ type: "picker-left" }).catch(() => {}); };
   globalThis.stopResearchPicker = stop;
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && !saving) stop(); }, { capture: true, signal });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !saving) leave(); }, { capture: true, signal });
   let raf = 0;
   document.addEventListener("pointermove", e => {
     if (saving || ours(e)) return;
@@ -717,11 +719,12 @@
     const next = light(view);
     if (next !== stable) { stable = next; since = performance.now(); }
     save.disabled = !view || performance.now() - since < 240;
-    panel.style.background = failure ? "#9b3d30" : "#183d33";
+    panel.style.background = failure ? "#9b3d30" : "#16211c";
+    save.style.opacity = save.disabled ? ".45" : "1";
     // Stays until the next pick or save, otherwise the live status would replace it within 100ms.
-    if (failure) note.textContent = "没有保存：" + failure;
+    if (failure) note.textContent = "没收进去：" + failure;
     else if (!picked) note.textContent = idle;
-    else if (!view) note.textContent = picked.kind === "select" ? "点开要采集的下拉框" : "所选元素已不可见，请重新点选";
+    else if (!view) note.textContent = picked.kind === "select" ? "把下拉框点开" : "所选元素已不可见，请重新点选";
     else note.textContent = KIND_NAMES[view.kind] + " · " + view.label + (view.options ? " · " + view.options.length + " 项可见" : "");
   }, 100);
   // Keep host-page outside-click handlers from closing the observed menu while using the toolbar.
@@ -732,7 +735,7 @@
       e.stopImmediatePropagation();
       if (type !== "click" || saving) return;
       const target = shadow.elementFromPoint(e.clientX, e.clientY);
-      if (target === cancel) stop();
+      if (target === cancel) leave();
       if (target === save && !save.disabled) void capture();
     }, { capture: true, signal });
   }

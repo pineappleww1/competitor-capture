@@ -79,6 +79,19 @@
     return { x: left / innerWidth, y: top / innerHeight, w: (right - left) / innerWidth, h: (bottom - top) / innerHeight };
   }
 
+  // Where every control stood in the last saved picture. A click is marked on that picture only when the
+  // control was visible in it, so scrolling, hover menus or late layout cannot put the ring in the wrong place.
+  let shown;
+  function remember(id) {
+    const places = new Map();
+    for (const node of document.querySelectorAll(`${CONTROL},${TRIGGER},${OPTION}`)) {
+      const bounds = box(node);
+      if (bounds) places.set(node, bounds);
+      if (places.size >= 1500) break;
+    }
+    shown = { id, places };
+  }
+
   function menuState(node, bounds) {
     if (!menuIds.has(node)) menuIds.set(node, ++menuSerial);
     const options = Array.from(node.querySelectorAll(OPTION + ",button,li")).filter(item => {
@@ -269,7 +282,9 @@
     const id = `${performance.timeOrigin}-${++serial}`;
     const before = pointer?.before ?? view();
     previousMenu = pending?.menu ? { id: pending.id, label: pending.menu, ended: pointer?.at ?? Date.now() } : null;
-    void tell({ type: "auto-click", id, action, pointerKey:pointer?.key, blank: !control && !candidates.some(short), before });
+    const place = shown && [option, trigger, control].map(node => node && shown.places.get(node)).find(Boolean);
+    const target = place && { ...place, on: shown.id };
+    void tell({ type: "auto-click", id, action, target, pointerKey:pointer?.key, blank: !control && !candidates.some(short), before });
     waitFor(id, false, before, Boolean(trigger && !option));
     pending.field = fieldName || triggerLabel(trigger);
   }
@@ -285,6 +300,7 @@
         boundaries.clear();
         token = message.token;
       }
+      if (message.frameId) remember(message.frameId);
       if (message.pendingId && pending?.id !== message.pendingId) waitFor(message.pendingId, true);
       reply({ armed: true, view: view() });
     } else if (message?.token && message.token === token) {
@@ -292,6 +308,7 @@
         stopWaiting();
         endBoundary();
         boundaries.clear();
+        shown = null;
         token = null;
       }
       if (message.type === "preview-verify") {
@@ -300,6 +317,7 @@
         const certain = mark ? message.capturedAt < (mark.firstChange ?? mark.end ?? Infinity)
           && message.capturedAt < (mark.end ?? Infinity) : pending?.id === message.id;
         const overlaps = mark && message.startedAt < mark.down && message.capturedAt < (mark.end ?? Infinity);
+        if (sameDocument && certain) remember(message.id);
         reply({current:Boolean(sameDocument && (certain || overlaps)), uncertain:!certain});
         return false;
       }
@@ -322,6 +340,7 @@
           return false;
         }
         const status = current && !document.hidden && readiness(view(false));
+        if (current) remember(message.id);
         reply({ current, settled: Boolean((status?.ready || status?.timedOut) && (!message.menu || status.menu === message.menu)), url: location.href });
       }
     }
@@ -334,6 +353,7 @@
     endBoundary();
     down = node ? { node, at: Date.now(), label: triggerLabel(node.closest(TRIGGER)), before: view() } : null;
     if (pending && down) {
+      remember(pending.id);
       down.key = ++pointerSequence;
       boundary = {id:pending.id, down:down.at};
       boundaries.set(down.key, boundary);

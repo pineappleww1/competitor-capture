@@ -112,7 +112,7 @@ const picker = `<script>
   window.requestAnimationFrame = f => setTimeout(() => f(performance.now()), 16); window.cancelAnimationFrame = clearTimeout;
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const pick = el => { for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) el.dispatchEvent(new (type.startsWith("p") ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, composed: true })); };
-  const pressSave = () => { const b = [...pickBar.querySelectorAll("button")].find(x => x.textContent === "保存样本"); const r = b.getBoundingClientRect();
+  const pressSave = () => { const b = [...pickBar.querySelectorAll("button")].find(x => x.textContent === "收进组件库"); const r = b.getBoundingClientRect();
     pickBar.host.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true, clientX: r.x + 5, clientY: r.y + 5 })); };
 </script><script>${read("component-rules.js")}</script><script>${read("snapshot.js")}</script><script>${read("component-picker.js")}</script>`;
 
@@ -172,6 +172,6 @@ test("保存失败的原因一直留在工具条上，直到重新点选", { ski
   const out = run(`<button id="a">新建</button>${picker}`, `
     reply = { ok: false, error: "测试原因" }; const text = () => pickBar.querySelector("span").textContent;
     pick(a); await wait(600); pressSave(); await wait(1500); const failed = text(); pick(a); await wait(400); return { failed, again: text() };`);
-  assert.equal(out.failed, "没有保存：测试原因");
-  assert.ok(!out.again.includes("没有保存"));
+  assert.equal(out.failed, "没收进去：测试原因");
+  assert.ok(!out.again.includes("没收进去"));
 });

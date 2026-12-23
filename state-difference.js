@@ -143,7 +143,7 @@ export async function describeState(batch, after, previous, image, incomplete) {
     const field = batch.actions.at(-1)?.replace(/^点击\s*/, "").replace(/（下拉）$/, "");
     const menus = after.snapshot?.menus ?? [];
     const panel = newLayer.kind === "菜单" && (menus.find(m => m.field === field) || (menus.length === 1 && menus[0]));
-    if (panel?.options.length) {
+    if (panel?.options?.length) {
       const text = panel.options.join("；");
       result = text.length <= 130 ? "菜单 · " + text :
         `菜单 · ${panel.field || "已展开"}（记录 ${panel.options.length} 项，详见文字快照）`;

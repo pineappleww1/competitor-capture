@@ -1,744 +1,253 @@
+import { changes, directoryContents, findFlow, readState, removeDirectoryItem, renameProject } from "./db.js";
+import { RECORDER_KEY, stepName } from "./recording-state.js";
+import { backupLibrary, downloadArchive, restoreLibrary } from "./archive.js";
 import { exportProject } from "./project-export.js";
-import { setupFlowFields } from "./flow-fields.js";
-import {
-  addDirectoryItem, changes, changeStepPosition, directoryContents, removeDirectoryItem, insertStep, updateFlowGoal, createRecordingFlow, editStep, finishFlow, idsOf, locate, pauseRecording, readImage, readState, startRecording
-} from "./db.js";
-import { RECORDER_KEY, cropBounds, readRecorder, regionStyle, stepKind } from "./recording-state.js";
-import { backupLibrary, downloadArchive, exportFlow, restoreLibrary, sequence, sourceUrl } from "./archive.js";
-import {
-  button, decorate, defaultSelection, dialogFocus, element, errorText, getShortcut, icon, setShortcut, showStatus, workspaceUrl
-} from "./ui.js";
+import { addSample, sampleImage } from "./sample.js";
+import { hostOf } from "./site.js";
+import { askDelete, askForm } from "./dialogs.js";
+import { closeComponent, componentsPage, componentProjects, openComponent } from "./components.js";
+import { closeFlow, flowPage } from "./flow-view.js";
+import { appIcon, attempt, cover, flowMeta, flowTime, h, icon, iconButton, iconSlot, openMenu, shot, toast, workspaceUrl } from "./ui.js";
 
 const $ = id => document.getElementById(id);
-const params = new URLSearchParams(location.search);
-const status = $("workspace-status");
-const createDialog = $("create-dialog");
-const noteDialog = $("note-dialog");
-const imageDialog = $("image-dialog");
-const ACTIVE_TIP = "已选定流程。回到竞品网页，打开扩展开启自动记录，或使用快捷键补拍。";
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
-const formatDate = value => dateFormat.format(new Date(value));
+const TABS = [["home", "录制"], ["shots", "画面"], ["comps", "组件"]];
+let lib;
+let route = readRoute();
+let query = "";
+let stale = false;
 
-let ids = {
-  projectId: params.get("projectId") ?? "",
-  moduleId: params.get("moduleId") ?? "",
-  flowId: params.get("flowId") ?? ""
-};
-let state;
-let stepId = "";
-const previewUrls = new Map();
-let autoRecording;
-let displayedStep;
-let activeEditor;
-let insertion;
-let directoryEdit;
-const directoryMenu = $("directory-actions");
-let menuTrigger;
-let busy = false;
-let refreshRequest = 0;
-let initialized = false;
-let directoryKey;
+$("search-icon").innerHTML = icon("search", 18);
+$("more").innerHTML = icon("more");
+$("record").append(iconSlot("record", 18), "开始录制");
 
-decorate();
-
-for (const dismiss of document.querySelectorAll("[data-dismiss]")) {
-  dismiss.onclick = () => dismiss.closest("dialog").close();
-}
-for (const dialog of [createDialog, noteDialog, $("directory-dialog")]) {
-  dialog.addEventListener("cancel", event => {
-    if (dialog.querySelector("button[type=submit]").disabled) event.preventDefault();
-  });
+function readRoute() {
+  const params = new URLSearchParams(location.search);
+  const tab = params.get("tab");
+  return { tab: TABS.some(([id]) => id === tab) ? tab : "home", product: params.get("product") ?? "", flowId: params.get("flowId") ?? "",
+    step: params.get("step") ?? "", comp: params.get("comp") ?? "" };
 }
 
-function selectFlow(next) {
-  showStatus(status, "");
-  if (ids.flowId !== next.flowId) stepId = "";
-  revealDirectory(next);
-  ids = next;
-  history.replaceState(null, "", workspaceUrl(ids));
+// The address always says what is on screen, so back, forward, reload and links work.
+export function go(next, replace = false) {
+  const previous = route;
+  route = { tab: "home", product: "", flowId: "", step: "", comp: "", ...next };
+  const { tab, ...rest } = route;
+  history[replace ? "replaceState" : "pushState"]({ from: replace ? history.state?.from : true, scroll: 0 }, "", workspaceUrl({ ...rest, tab: tab === "home" ? "" : tab }));
+  show(previous);
+}
+export const back = fallback => history.state?.from ? history.back() : go(fallback, true);
+window.addEventListener("popstate", () => { const previous = route; route = readRoute(); show(previous); });
+
+function show(previous) {
+  if (previous.tab !== route.tab) query = $("search").value = "";
+  const samePage = previous.tab === route.tab && previous.flowId === route.flowId;
+  const top = samePage ? scrollY : (places.get(pageKey(route)) ?? 0);
+  if (!samePage) places.set(pageKey(previous), leftAt);
+  render();
+  if (!samePage) scrollTo(0, top);
+}
+const places = new Map();
+const pageKey = value => value.flowId ? "flow" : value.tab + value.product;
+let leftAt = 0;
+addEventListener("scroll", () => { leftAt = scrollY; }, { passive: true });
+
+export async function refresh() {
+  lib = await readState();
   render();
 }
-
-function setBusy(next) {
-  busy = next;
-  $("backup-button").disabled = next;
-  $("import-button").disabled = next;
-  for (const control of $("flow-actions").querySelectorAll("button")) {
-    control.disabled = next || control.dataset.empty === "true";
-  }
-}
-
-async function run(work, progress) {
-  if (busy) return;
-  setBusy(true);
-  showStatus(status, progress || "");
-  try {
-    await work();
-  } catch (error) {
-    showStatus(status, errorText(error), "error");
-  } finally {
-    setBusy(false);
-  }
-}
-
-function openDirectoryForm(scope, removing = false) {
-  const { project, module, flow } = locate(state, scope);
-  const level = removing ? (flow ? "流程" : module ? "模块" : "项目") : (module ? "流程" : project ? "模块" : "项目");
-  const path = [project, module, flow].filter(Boolean).map(item => item.name).join(" / ");
-  const name = $("directory-name");
-  name.value = "";
-  name.disabled = name.hidden = $("directory-label").hidden = removing;
-  $("directory-label").textContent = level + "名称";
-  $("directory-title").textContent = (removing ? "删除" : "新增") + level;
-  $("directory-description").hidden = !path;
-  $("directory-description").textContent = path;
-  const submitButton = $("directory-submit");
-  submitButton.classList.toggle("destructive", removing);
-  submitButton.textContent = removing ? "确认删除" : "创建";
-  directoryEdit = { scope };
-  if (removing) {
-    const { modules, flows, steps } = directoryContents(state, scope);
-    directoryEdit.expected = { modules: modules.length, flows: flows.length, steps: steps.length };
-    const affected = [...(!module ? [modules.length + " 个模块"] : []), ...(!flow ? [flows.length + " 条流程"] : []), steps.length + " 张截图"];
-    const recording = flows.some(item => item.id === state.recording?.flowId) ? "当前录制也将结束。" : "";
-    $("directory-description").textContent = `将从本机资料库删除「${path}」，涉及${affected.join("、")}。${recording}`;
-  }
-  showStatus($("directory-status"), "");
-  dialogFocus($("directory-dialog"), removing ? $("directory-cancel") : name);
-}
-
-function showDirectoryMenu(trigger, scope) {
-  if (busy) return;
-  const wasOpen = directoryMenu.matches(":popover-open") && menuTrigger === trigger;
-  directoryMenu.hidePopover();
-  if (wasOpen) return;
-  menuTrigger = trigger;
-  const { module, flow } = locate(state, scope);
-  directoryMenu.replaceChildren();
-  function action(label, handler, danger = false) {
-    directoryMenu.append(button(label, null, danger ? "directory-action danger" : "directory-action", () => {
-      directoryMenu.hidePopover();
-      handler();
-    }));
-  }
-  if (!scope.projectId) {
-    action("新增项目", () => openDirectoryForm(scope));
-    action("新建流程并录制", () => openCreate());
-  } else {
-    if (flow) {
-      action("添加截图", () => {
-        selectFlow(scope);
-        chooseScreenshot(scope, flow);
-      });
-      action("新增同级流程", () => openDirectoryForm({ ...scope, flowId: "" }));
-    } else {
-      action(module ? "新增流程" : "新增模块", () => openDirectoryForm(scope));
-      if (!module) action("导出整个项目", () => run(async () => {
-        const { project } = locate(await readState(), scope);
-        if (!project) throw new Error("项目已移除，请重新选择。");
-        await downloadArchive(await exportProject(project));
-        showStatus(status, `项目已导出 · ${project.name}`, "success");
-      }, "正在整理项目截图和 AI 分析资料…"));
-    }
-    action(flow ? "删除流程" : module ? "删除模块" : "删除项目", () => openDirectoryForm(scope, true), true);
-  }
-  trigger.setAttribute("aria-expanded", "true");
-  directoryMenu.showPopover();
-  const rect = trigger.getBoundingClientRect();
-  const { offsetWidth: width, offsetHeight: height } = directoryMenu;
-  directoryMenu.style.left = Math.max(4, Math.min(innerWidth - width - 4, rect.right - width)) + "px";
-  directoryMenu.style.top = (rect.bottom + height + 6 <= innerHeight ? rect.bottom + 2 : Math.max(4, rect.top - height - 2)) + "px";
-  directoryMenu.firstElementChild.focus({ preventScroll: true });
-}
-
-directoryMenu.addEventListener("beforetoggle", event => {
-  if (event.newState === "closed") menuTrigger?.setAttribute("aria-expanded", "false");
-});
-directoryMenu.onkeydown = event => {
-  if (event.key === "Escape") menuTrigger?.focus({ preventScroll: true });
-};
-function directoryButton(scope, label) {
-  const trigger = button("", "more", "tree-more", () => showDirectoryMenu(trigger, scope));
-  trigger.title = label + "的操作";
-  trigger.setAttribute("aria-label", trigger.title);
-  trigger.setAttribute("aria-controls", directoryMenu.id);
-  trigger.setAttribute("aria-expanded", "false");
-  return trigger;
-}
-
-const FOLD_PREFIX = "directory-fold:";
-const projectBranch = id => "project-" + id;
-const moduleBranch = id => "module-" + id;
-
-function syncBranch(toggle, children) {
-  children.hidden = localStorage.getItem(FOLD_PREFIX + children.id) === "closed";
-  toggle.setAttribute("aria-expanded", String(!children.hidden));
-}
-
-function revealDirectory(scope) {
-  for (const id of [projectBranch(scope.projectId), moduleBranch(scope.moduleId)]) {
-    if (localStorage.getItem(FOLD_PREFIX + id) === null) continue;
-    localStorage.removeItem(FOLD_PREFIX + id);
-    const children = $(id);
-    if (children) syncBranch(children.previousElementSibling.querySelector(".tree-toggle"), children);
-  }
-}
-
-function branchRow(item, scope, children, isProject) {
-  children.id = isProject ? projectBranch(item.id) : moduleBranch(item.id);
-  const heading = element(isProject ? "h3" : "h4", isProject ? "tree-project" : "tree-module");
-  const toggle = button("", "right", "tree-toggle", () => {
-    if (children.hidden) localStorage.removeItem(FOLD_PREFIX + children.id);
-    else localStorage.setItem(FOLD_PREFIX + children.id, "closed");
-    syncBranch(toggle, children);
-  });
-  toggle.insertAdjacentHTML("beforeend", icon(isProject ? "folder" : "layers", isProject ? 17 : 15));
-  toggle.append(element("span", "", item.name));
-  toggle.setAttribute("aria-controls", children.id);
-  toggle.disabled = !(isProject ? item.modules : item.flows).length;
-  syncBranch(toggle, children);
-  heading.append(toggle);
-  const row = element("div", isProject ? "directory-row" : "directory-row module-row");
-  row.append(heading, directoryButton(scope, item.name));
-  return row;
-}
-
-window.addEventListener("storage", event => {
-  if (event.key !== null && !event.key.startsWith(FOLD_PREFIX)) return;
-  for (const toggle of $("tree").querySelectorAll(".tree-toggle")) {
-    syncBranch(toggle, $(toggle.getAttribute("aria-controls")));
-  }
-});
-
-function renderTree() {
-  const tree = $("tree");
-  const key = JSON.stringify([state.recording?.flowId, state.projects.map(project => [
-    project.id, project.name, project.modules.map(module => [
-      module.id, module.name, module.flows.map(flow => [flow.id, flow.name])
-    ])
-  ])]);
-  if (key === directoryKey) {
-    for (const control of tree.querySelectorAll(".tree-flow")) {
-      if (control.dataset.flowId === ids.flowId) control.setAttribute("aria-current", "page");
-      else control.removeAttribute("aria-current");
-    }
-    return;
-  }
-  directoryKey = key;
-  if (directoryMenu.matches(":popover-open")) directoryMenu.hidePopover();
-  const groups = document.createDocumentFragment();
-  if (!state.projects.length) {
-    tree.replaceChildren(element("p", "tree-empty", "创建流程后，项目和模块会出现在这里。"));
-    return;
-  }
-  for (const project of state.projects) {
-    const group = element("section", "project-group");
-    const modules = element("div", "tree-modules");
-    group.append(branchRow(project, idsOf(project), modules, true), modules);
-    for (const module of project.modules) {
-      const list = element("ul", "tree-flows");
-      modules.append(branchRow(module, idsOf(project, module), list, false), list);
-      for (const flow of module.flows) {
-        const row = element("li", "directory-row flow-row");
-        const control = button(flow.name, "flow", "tree-flow", () => {
-          selectFlow(idsOf(project, module, flow));
-        });
-        control.dataset.flowId = flow.id;
-        control.title = flow.name;
-        if (ids.flowId === flow.id) control.setAttribute("aria-current", "page");
-        if (state.recording?.flowId === flow.id) control.append(element("i", "record-dot", ""));
-        row.append(control, directoryButton(idsOf(project, module, flow), flow.name));
-        list.append(row);
-      }
-    }
-    groups.append(group);
-  }
-  tree.replaceChildren(groups);
-}
-
-function renderRecording() {
-  const summary = $("recording-summary");
-  const { project, module, flow } = locate(state, state.recording);
-  summary.hidden = !flow;
-  summary.replaceChildren();
-  if (!flow) return;
-  const control = button("", "record", "recording-link", () => selectFlow(idsOf(project, module, flow)));
-  const words = element("span", "recording-words");
-  words.append(element("span", "muted", "当前录制"), element("strong", "", flow.name));
-  control.append(words);
-  summary.append(control);
-}
-
-function chooseScreenshot(scope, flow) {
-  insertion = { scope, afterId: flow.steps.some(item => item.id === stepId) ? stepId : null };
-  $("step-file").click();
-}
-
-function renderFlow(project, module, flow) {
-  const goal = $("goal-value");
-  if (goal.dataset.flow !== flow.id || goal.value === goal.defaultValue) {
-    goal.defaultValue = goal.value = flow.goal ?? "";
-    goal.dataset.flow = flow.id;
-  }
-  const inProgress = flow.id === state.recording?.flowId;
-  const auto = inProgress && autoRecording?.recording.sessionId === state.recording.sessionId;
-  $("breadcrumbs").replaceChildren(
-    element("span", "", project.name), element("span", "crumb-slash", "/"), element("span", "", module.name)
-  );
-  $("flow-name").textContent = flow.name;
-  const stateText = flow.completedAt ? "已归档" : auto ? "自动记录中" : inProgress ? "录制中" : "草稿";
-  const chip = element("span", `state-chip${inProgress ? " recording-chip" : ""}`, stateText);
-  if (inProgress) chip.prepend(element("i", "record-dot"));
-  $("flow-meta").replaceChildren(chip, element("span", "", `${flow.steps.length} 个步骤`));
-  if (flow.completedAt) $("flow-meta").append(element("span", "", formatDate(flow.completedAt)));
-
-  const scope = idsOf(project, module, flow);
-  const actions = $("flow-actions");
-  if (flow.completedAt) {
-    actions.replaceChildren(button("导出流程", "download", "button primary", () => exportArchive(scope)));
-  } else {
-    const toggle = button(inProgress ? "暂停录制" : "开始录制", inProgress ? "pause" : "record", "button", () => run(async () => {
-      if (inProgress) {
-        await pauseRecording(scope);
-      } else {
-        await startRecording(scope);
-        showStatus(status, ACTIVE_TIP, "success");
-      }
-      await refresh();
-    }));
-    const complete = button("完成并归档", "archive", "button primary", () => completeArchive(scope));
-    complete.dataset.empty = String(!flow.steps.length);
-    actions.replaceChildren(toggle, complete);
-  }
-  const add = button("添加截图", "plus", "button", () => chooseScreenshot(scope, flow));
-  add.title = "选择图片，插入到当前步骤之后";
-  actions.append(add);
-  if (flow.completedAt) actions.firstChild.dataset.empty = String(!flow.steps.length);
-  setBusy(busy);
-  $("empty-flow").hidden = !!flow.steps.length;
-  $("flow-review").hidden = !flow.steps.length;
-  $("empty-help").textContent = inProgress
-    ? "回到竞品页面，打开扩展开启自动记录，也可以随时手动截图。"
-    : "开始录制后，切回竞品网页截取当前状态。";
-  if (!flow.steps.length) clearPreview();
-  else renderReview(flow);
-}
-
-function revealStep(list, index) {
-  const row = list.children[index].getBoundingClientRect();
-  const viewport = list.getBoundingClientRect();
-  if (row.top < viewport.top) list.scrollTop += row.top - viewport.top;
-  else if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom;
-}
-
-function jump(index, focusClass) {
-  const { flow } = locate(state, ids);
-  const step = flow?.steps[index];
-  if (!step || step.id === stepId) return;
-  stepId = step.id;
-  const list = $("step-list");
-  list.querySelector('[aria-current="step"]')?.removeAttribute("aria-current");
-  list.children[index].querySelector("button").setAttribute("aria-current", "step");
-  revealStep(list, index);
-  showStep(flow, step, index);
-  if (focusClass) document.querySelector(focusClass)?.focus({ preventScroll: true });
-}
-
-function renderReview(flow) {
-  const index = Math.max(0, flow.steps.findIndex(step => step.id === stepId));
-  const step = flow.steps[index];
-  stepId = step.id;
-  $("step-count").textContent = String(flow.steps.length);
-  const list = $("step-list");
-  const rows = document.createDocumentFragment();
-
-  flow.steps.forEach((item, position) => {
-    const row = element("li", "step-row");
-    const name = item.action || item.title;
-    const control = button("", null, "step-button", () => jump(position));
-    control.title = name;
-    const summary = element("span", "step-summary");
-    summary.append(element("span", "step-title", name));
-    if (item.kind === "auto" && item.result) summary.append(element("span", "step-outcome", item.result));
-    control.append(element("span", "step-number", sequence(position)), summary);
-    if (position === index) control.setAttribute("aria-current", "step");
-    row.append(control);
-    rows.append(row);
-  });
-  list.replaceChildren(rows);
-  if (displayedStep?.id !== step.id || displayedStep.index !== index) revealStep(list, index);
-  if (displayedStep?.key !== previewKey(flow, step, index)) {
-    showStep(flow, step, index);
-  }
-}
-
-function previewKey(flow, step, index) {
-  return JSON.stringify([step.id, step.action, step.result, step.note, flow.steps[index - 1]?.id, index, flow.steps.length]);
-}
-
-function clearPreview() {
-  for (const url of previewUrls.values()) URL.revokeObjectURL(url);
-  previewUrls.clear();
-  displayedStep = null;
-}
-
-function showStep(flow, step, index) {
-  const previousHeight = $("step-view").querySelector(".shot-images")?.getBoundingClientRect().height || 0;
-  clearPreview();
-  const preview = { id: step.id, index, key: previewKey(flow, step, index) };
-  displayedStep = preview;
-  const name = step.action || step.title;
-  const meta = element("div", "step-head");
-  const heading = element("div", "step-heading");
-  const title = element("h2", "", name);
-  const caption = element("p", "step-meta", `步骤 ${sequence(index)} · ${stepKind(step)} · ${formatDate(step.at)}`);
-  heading.append(title, caption);
-
-  const stepActions = element("div", "step-actions");
-  const annotate = button("编辑步骤", "edit", "button", () => {
-    activeEditor = { ids: { ...ids }, stepId: step.id };
-    $("action-name").value = step.action || step.title;
-    $("step-result").value = step.result || "";
-    $("step-note").value = step.note;
-    showStatus($("note-status"), "");
-    dialogFocus(noteDialog, $("action-name"));
-  });
-  const scope = { ...ids };
-  const move = operation => run(async () => {
-    stepId = await changeStepPosition(scope, step.id, operation) || "";
-    await refresh();
-  });
-  const up = button("上移", null, "button", () => move(-1));
-  const down = button("下移", null, "button", () => move(1));
-  up.disabled = index === 0;
-  down.disabled = index === flow.steps.length - 1;
-  const remove = button("删除", null, "button", () => {
-    if (confirm(`删除步骤 ${sequence(index)}「${name}」及其截图？`)) void move("remove");
-  });
-  stepActions.append(annotate, up, down, remove);
-
-  const previous = button("", "left", "icon-button step-prev", () => jump(index - 1, index === 1 ? ".step-next" : ".step-prev"));
-  const next = button("", "right", "icon-button step-next", () => jump(index + 1, index + 2 === flow.steps.length ? ".step-prev" : ".step-next"));
-  previous.disabled = index === 0;
-  next.disabled = index === flow.steps.length - 1;
-  previous.setAttribute("aria-label", "上一步");
-  next.setAttribute("aria-label", "下一步");
-  stepActions.append(previous, next);
-  meta.append(heading, stepActions);
-
-  const previousStep = flow.steps[index - 1];
-  const images = element("div", "shot-images");
-  if (previousHeight) images.style.minHeight = previousHeight + "px";
-  const compare = button("对照上一张", "compare", "button");
-  const region = regionStyle(step.focus);
-  const zoom = button("放大变化", "expand", "button");
-  zoom.disabled = true;
-  const imageTools = element("div", "shot-tools");
-  const statusLine = element("div", "shot-description");
-  if (step.result) statusLine.append(element("span", "outcome-label", "页面反馈"), element("span", "outcome-value", step.result));
-  if (previousStep) imageTools.append(compare);
-  if (region) imageTools.append(zoom);
-  statusLine.append(imageTools);
-  let comparison = false;
-  let currentImage;
-
-  function panel(item, label, marked) {
-    const container = element("div", "shot-panel");
-    if (label) container.append(element("p", "shot-label", label));
-    if (item.imageStatus === "missing") {
-      container.append(element("p","status","点得太快，这一步没截到图。文字快照已保留。"));
-      return container;
-    }
-    const figure = button("", null, "screenshot");
-    figure.disabled = true;
-    figure.setAttribute("aria-label", `查看${label || "当前状态"}原图`);
-    const frame = element("span", "shot-frame");
-    const img = element("img", "");
-    img.dataset.loading = "";
-    img.alt = item.action || item.title;
-    frame.append(img);
-    if (marked && region) {
-      const outline = element("span", "change-outline");
-      outline.style.cssText = region;
-      outline.setAttribute("aria-hidden", "true");
-      frame.append(outline);
-    }
-    const expand = element("span", "image-expand");
-    expand.innerHTML = icon("expand", 17);
-    figure.append(frame, expand);
-    figure.onclick = () => {
-      $("image-title").textContent = item.action || item.title;
-      imageDialog.classList.remove("focus-dialog");
-      const fullImage = element("img");
-      fullImage.src = img.src;
-      fullImage.alt = img.alt;
-      $("full-image-slot").replaceChildren(fullImage);
-      dialogFocus(imageDialog, imageDialog.querySelector("button"));
-    };
-    container.append(figure);
-
-    if (marked) {
-      currentImage = img;
-      zoom.disabled = true;
-    }
-    function releaseSpace() {
-      delete img.dataset.loading;
-      if (!images.querySelector("img[data-loading]")) images.style.minHeight = "";
-    }
-    img.onload = () => {
-      releaseSpace();
-      figure.disabled = false;
-      if (marked && currentImage === img) zoom.disabled = false;
-    };
-    const failed = () => {
-      img.replaceWith(element("p", "status", "这一步的原图无法显示。"));
-      releaseSpace();
-    };
-    img.onerror = failed;
-    const cached = previewUrls.get(item.id);
-    if (cached) img.src = cached;
-    else void readImage(item.id).then(image => {
-      if (displayedStep !== preview || !img.isConnected) return;
-      if (!image) return failed();
-      const url = previewUrls.get(item.id) || URL.createObjectURL(image);
-      previewUrls.set(item.id, url);
-      img.src = url;
-    }).catch(failed);
-    return container;
-  }
-
-  function renderImages() {
-    images.classList.toggle("comparing", comparison);
-    const current = panel(step, step.kind === "auto" ? "点击后" : "当前状态", true);
-    images.replaceChildren(...(comparison
-      ? [panel(previousStep, "上一张已保存", false), current]
-      : [current]));
-  }
-
-  compare.setAttribute("aria-pressed", "false");
-  compare.onclick = () => {
-    images.style.minHeight = images.getBoundingClientRect().height + "px";
-    comparison = !comparison;
-    compare.setAttribute("aria-pressed", String(comparison));
-    compare.querySelector("span").textContent = comparison ? "返回单张" : "对照上一张";
-    renderImages();
-  };
-  zoom.onclick = () => {
-    const bounds = cropBounds(step.focus, currentImage.naturalWidth, currentImage.naturalHeight);
-    const detail = element("canvas", "focus-detail");
-    detail.width = bounds.width;
-    detail.height = bounds.height;
-    detail.style.width = `min(100%, ${Math.max(320, detail.width * 1.5)}px)`;
-    detail.setAttribute("role", "img");
-    detail.setAttribute("aria-label", step.result || "变化区域放大截图");
-    detail.getContext("2d").drawImage(currentImage, bounds.left, bounds.top, detail.width, detail.height, 0, 0, detail.width, detail.height);
-    $("image-title").textContent = step.result || "变化区域";
-    $("full-image-slot").replaceChildren(detail);
-    imageDialog.classList.add("focus-dialog");
-    dialogFocus(imageDialog, imageDialog.querySelector("button"));
-  };
-
-  const foot = element("footer", "step-footer");
-  const note = element("p", step.note ? "step-note" : "step-note muted", step.note || "可补充这一步的操作和观察。");
-  foot.append(note);
-  const source = sourceUrl(step.url);
-  if (source) {
-    const link = element("a", "source-link");
-    link.href = source;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.innerHTML = icon("external", 15);
-    link.append(element("span", "", "来源网页"));
-    foot.append(link);
-  }
-
-  statusLine.hidden = !step.result && !imageTools.childElementCount;
-  $("step-view").replaceChildren(meta, statusLine, images, foot);
-  renderImages();
-}
+const context = () => ({ lib, route, query, go, back, refresh });
 
 function render() {
-  if (!state) return;
-  renderTree();
-  renderRecording();
-  const { project, module, flow } = locate(state, ids);
-  $("empty-workspace").hidden = !!flow;
-  $("flow-view").hidden = !flow;
-  if (flow) {
-    if (flow.steps.length && status.textContent === ACTIVE_TIP) showStatus(status, "");
-    renderFlow(project, module, flow);
+  if (!lib) return;
+  stale = false;
+  const flows = allFlows();
+  const place = route.flowId && findFlow(lib, route.flowId);
+  if (route.flowId && !place.flow) {
+    toast("这条录制已经不在了");
+    return go({}, true);
   }
-  else clearPreview();
-}
-
-async function refresh() {
-  const request = ++refreshRequest;
-  const [fresh, recorder] = await Promise.all([readState(), readRecorder()]);
-  if (request !== refreshRequest) return;
-  const prior = state && locate(state, ids).flow;
-  const incoming = locate(fresh, ids).flow;
-  if (incoming && prior && fresh.recording?.flowId === incoming.id && incoming.steps.length > prior.steps.length
-      && (!stepId || stepId === prior.steps.at(-1)?.id)) stepId = incoming.steps.at(-1).id;
-  state = fresh;
-  autoRecording = recorder;
-  if (!locate(state, ids).flow) ids = defaultSelection(state);
-  render();
-}
-
-const resetFlowFields = setupFlowFields($("create-form"), () => state.projects);
-
-function openCreate() {
-  if (!state) return;
-  resetFlowFields();
-  showStatus($("create-status"), "");
-  dialogFocus(createDialog, $("project-name"));
-}
-
-$("start-setup").onclick = () => openCreate();
-$("new-flow").onclick = event => showDirectoryMenu(event.currentTarget, {});
-$("new-flow").setAttribute("aria-controls", directoryMenu.id);
-$("new-flow").setAttribute("aria-expanded", "false");
-
-function submit(form, statusNode, save) {
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    const dialog = form.closest("dialog");
-    const controls = form.querySelectorAll("button");
-    controls.forEach(control => { control.disabled = true; });
-    showStatus(statusNode, "");
-    try {
-      await save(new FormData(form));
-      dialog.close();
-    } catch (error) {
-      showStatus(statusNode, errorText(error), "error");
-    } finally {
-      controls.forEach(control => { control.disabled = false; });
-    }
-  });
-}
-
-submit($("directory-form"), $("directory-status"), async data => {
-  const { scope, expected } = directoryEdit;
-  if (expected) await removeDirectoryItem(scope, expected);
-  else {
-    const created = await addDirectoryItem(scope, data.get("name"));
-    revealDirectory(created);
-    if (created.flowId) {
-      ids = created;
-      stepId = "";
-    }
+  $("top").hidden = Boolean(place);
+  document.title = place ? `${place.flow.name} · 竞品影档` : "竞品影档";
+  if (!place) closeFlow();
+  if (place || route.tab !== "comps") closeComponent();
+  if (place) return flowPage($("view"), place, context());
+  const hasComponents = componentProjects(lib).length > 0;
+  $("tabs").replaceChildren(...TABS.map(([tab, label]) => h("button", { class: "tab", "aria-current": route.tab === tab ? "page" : null, onclick: () => go({ tab }) }, label)));
+  $("search-box").firstElementChild.hidden = !flows.length && !hasComponents;
+  $("search").placeholder = route.tab === "comps" ? "搜组件" : "搜产品、录制、步骤";
+  if (!flows.length && !hasComponents) return $("view").replaceChildren(welcome());
+  if (route.tab === "comps") {
+    componentsPage($("view"), context(), productChips(componentProjects(lib)));
+    if (route.comp) openComponent(route.comp, context()); else closeComponent();
+    return;
   }
-  await refresh();
-  history.replaceState(null, "", workspaceUrl(ids));
-  showStatus(status, expected ? "已删除所选目录项。" : "目录项已创建。", "success");
-});
-
-submit($("create-form"), $("create-status"), async data => {
-  ids = await createRecordingFlow(data.get("project"), data.get("module"), data.get("flow"), data.get("goal"));
-  revealDirectory(ids);
-  stepId = "";
-  history.replaceState(null, "", workspaceUrl(ids));
-  await refresh();
-  showStatus(status, ACTIVE_TIP, "success");
-});
-
-submit($("note-form"), $("note-status"), async data => {
-  await editStep(activeEditor.ids, activeEditor.stepId, data.get("action"), data.get("note"), data.get("result"));
-  await refresh();
-});
-
-$("step-file").onchange = () => {
-  const file = $("step-file").files[0];
-  const target = insertion;
-  $("step-file").value = "";
-  if (!file || !target) return;
-  void run(async () => {
-    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error("请选择 PNG、JPEG 或 WebP 图片。");
-    const bitmap = await createImageBitmap(file);
-    let png;
-    try {
-      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-      canvas.getContext("2d").drawImage(bitmap, 0, 0);
-      png = await canvas.convertToBlob({ type: "image/png" });
-    } finally { bitmap.close(); }
-    const id = await insertStep(target.scope, target.afterId, file.name.replace(/\.[^.]+$/, ""), png);
-    if (ids.flowId === target.scope.flowId) stepId = id;
-    await refresh();
-    showStatus(status, "已插入截图。", "success");
-  });
-};
-
-imageDialog.addEventListener("close", () => $("full-image-slot").replaceChildren());
-
-function completeArchive(scope) {
-  return run(async () => {
-    const response = await chrome.runtime.sendMessage({ type: "prepare-finish", flowId: scope.flowId });
-    if (response?.error) throw new Error(response.error);
-    const archived = await finishFlow(scope);
-    await refresh();
-    selectFlow(archived);
-    showStatus(status, "流程已保存到本机资料库。", "success");
-  }, "正在归档…");
+  const owners = lib.projects.filter(project => project.modules.length || !componentProjects(lib).includes(project));
+  if (route.product && !owners.some(project => project.id === route.product)) return go({ tab: route.tab }, true);
+  $("view").replaceChildren(h("main", { class: "page" }, pageHead(), productChips(owners), h("div", { id: "results" })));
+  results();
 }
 
-$("goal-form").onsubmit = event => {
-  event.preventDefault();
-  const scope={...ids}, value=$("goal-value").value;
-  void run(async()=>{
-    await updateFlowGoal(scope,value);
-    if ($("goal-value").dataset.flow === scope.flowId) $("goal-value").defaultValue = value;
-    await refresh();
-    showStatus(status,"验证目标已保存。","success");
-  });
-};
+const allFlows = () => lib.projects.flatMap(project => project.modules.flatMap(module => module.flows.map(flow => ({ project, module, flow }))))
+  .sort((a, b) => flowTime(b.flow).localeCompare(flowTime(a.flow)));
+const matches = (...words) => !query || words.join(" ").toLowerCase().includes(query);
 
-function exportArchive(scope) {
-  return run(async () => {
-    const fresh = await readState();
-    const { project, module, flow } = locate(fresh, scope);
-    if (!flow?.steps.length) throw new Error("此流程还没有截图。");
-    await downloadArchive(await exportFlow(project, module, flow));
-    showStatus(status, `流程 ZIP 已导出 · ${project.name} / ${module.name}`, "success");
-  }, "正在打包原图及离线回放页…");
+// ---- Home and pictures ------------------------------------------------------------
+
+function pageHead() {
+  const project = lib.projects.find(item => item.id === route.product);
+  if (!project) return h("div", { class: "page-head" }, h("h1", {}, route.tab === "shots" ? "所有画面" : "我的录制"));
+  return h("div", { class: "page-head" }, appIcon(project, 40), h("h1", {}, project.name),
+    h("button", { class: "pill", onclick: event => attempt(async () => {
+      toast("正在整理，图片多时要等一会儿");
+      await downloadArchive(await exportProject(lib.projects.find(item => item.id === project.id)));
+      toast("已导出，解压后把整个文件夹交给 AI");
+    }, event.currentTarget) }, "导出给 AI"),
+    iconButton("more", "更多", event => openMenu(event.currentTarget, [
+      { label: "改名", run: () => askForm({ title: "给产品改名", fields: [{ name: "name", label: "产品名", value: project.name }],
+        save: async ({ name }) => { await renameProject(project.id, name); await refresh(); } }) },
+      { label: "删除产品", danger: true, run: () => deleteProject(project) }
+    ]), "tile"));
 }
 
-$("backup-button").onclick = () => run(async () => {
-  await downloadArchive(await backupLibrary());
-  showStatus(status, "全量备份已下载，可以在其他浏览器配置中恢复。", "success");
-}, "正在备份资料库…");
+function deleteProject(project) {
+  const { flows, steps, modules } = directoryContents(lib, { projectId: project.id });
+  const samples = (lib.uiSamples ?? []).filter(item => item.projectId === project.id).length;
+  const what = [`${flows.length} 条录制`, `${steps.length} 张图`, samples && `${samples} 个组件`].filter(Boolean).join("、");
+  askDelete({ title: `删除「${project.name}」？`, text: `会删掉里面的 ${what}，删掉后找不回来。`, run: async () => {
+    await removeDirectoryItem({ projectId: project.id }, { modules: modules.length, flows: flows.length, steps: steps.length });
+    go({ tab: route.tab }, true);
+    await refresh();
+    toast(`已删除「${project.name}」`);
+  } });
+}
 
-$("import-button").onclick = () => $("backup-file").click();
+function productChips(projects) {
+  if (projects.length < 2 && !route.product) return null;
+  const chip = (project, label, on) => h("button", { class: "chip", "aria-pressed": String(on),
+    onclick: () => go({ tab: route.tab, product: project?.id ?? "" }, true) }, project && appIcon(project, 20), label);
+  return h("div", { class: "chips" }, chip(null, "全部", !route.product), projects.map(project => chip(project, project.name, project.id === route.product)));
+}
+
+function results() {
+  const box = $("results");
+  if (!box) return;
+  const flows = allFlows().filter(item => !route.product || item.project.id === route.product);
+  if (route.tab === "shots") {
+    const steps = flows.flatMap(item => item.flow.steps.map(step => ({ ...item, step })))
+      .filter(({ project, flow, step }) => step.imageStatus !== "missing" && matches(stepName(step), step.result, step.note, flow.name, project.name));
+    return fill(box, steps, stepCard, "270px");
+  }
+  fill(box, flows.filter(({ project, module, flow }) => matches(flow.name, project.name, module.name, flow.note, ...flow.steps.flatMap(step => [stepName(step), step.result, step.note]))), flowCard);
+}
+
+// Long walls are built as they are scrolled to.
+let more;
+function fill(box, items, make, column) {
+  more?.disconnect();
+  if (!items.length) return box.replaceChildren(h("p", { class: "none" }, query ? `没有找到「${$("search").value.trim()}」` : "这里还没有录制"));
+  const grid = h("div", { class: "grid", style: column && `--col:${column}` });
+  const end = h("div", {});
+  let count = 0;
+  const add = () => { grid.append(...items.slice(count, count + 60).map(make)); count += 60; if (count >= items.length) more.disconnect(); };
+  more = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { add(); more.unobserve(end); if (count < items.length) more.observe(end); } }, { rootMargin: "900px" });
+  box.replaceChildren(grid, end);
+  more.observe(end);
+  add();
+}
+
+function flowCard({ project, flow }) {
+  const steps = flow.steps.filter(step => step.imageStatus !== "missing");
+  const front = cover(flow);
+  let at = -1, panel;
+  const leave = () => { panel?.remove(); panel = null; at = -1; };
+  // Moving across the cover flips through the recording without opening it.
+  const move = event => {
+    if (steps.length < 2 || event.pointerType === "touch") return;
+    const bounds = front.getBoundingClientRect();
+    if (event.clientY > bounds.bottom) return leave();
+    const next = Math.max(0, Math.min(steps.length - 1, Math.floor((event.clientX - bounds.left) / bounds.width * steps.length)));
+    if (next === at) return;
+    at = next;
+    if (!panel) front.append(panel = h("span", { class: "preview" }, steps.map((step, index) => { const img = shot(step, 640); img.hidden = index > 0; return img; }),
+      h("span", { class: "now" }, h("b", {}), h("span", { class: "bars" }, steps.map(() => h("i", {}))))));
+    [...panel.children].slice(0, -1).forEach((img, index) => { img.hidden = index !== at; });
+    panel.querySelector("b").textContent = stepName(steps[at]);
+    panel.querySelectorAll("i").forEach((bar, index) => bar.classList.toggle("on", index <= at));
+  };
+  const status = lib.recording?.flowId === flow.id ? "正在录" : flow.completedAt ? "" : "没录完";
+  return h("button", { class: "card", onclick: () => go({ flowId: flow.id }), onpointermove: move, onpointerleave: leave }, front,
+    h("span", { class: "about" }, appIcon(project), h("span", {}, h("strong", {}, flow.name),
+      h("small", {}, status && h("em", {}, `${status} · `), flowMeta(project, flow)))));
+}
+
+const stepCard = ({ project, flow, step }) => h("button", { class: "pic", onclick: () => go({ flowId: flow.id, step: step.id }), title: `${project.name} · ${flow.name}` },
+  h("span", { class: "frame" }, shot(step, 560)), h("span", { class: "cap" }, appIcon(project, 20), h("span", {}, stepName(step))));
+
+function welcome() {
+  const box = h("span", { class: "cover" }, h("img", { src: sampleImage(4), alt: "" }), h("img", { src: sampleImage(5), alt: "" }));
+  return h("main", { class: "welcome" },
+    h("div", {}, h("h1", {}, "看到好设计，", h("br"), "录下来"), h("p", {}, "你照常点网页，每点一下存一张图。"),
+      h("button", { class: "pill go big", onclick: openRecord }, "录第一条")),
+    h("button", { onclick: event => attempt(async () => { const flowId = await addSample(); lib = await readState(); go({ flowId }); }, event.currentTarget) },
+      box, "先看一条示例：在 Excalidraw 画图并分享"));
+}
+
+// ---- Header ---------------------------------------------------------------------
+
+function openRecord() {
+  const hosts = [...new Set(allFlows().map(({ flow }) => hostOf(flow.steps.findLast(step => step.url)?.url)).filter(Boolean))].slice(0, 12);
+  askForm({ title: "想录哪个网页？", action: "打开", fields: [{ name: "url", label: "网址", max: 2000, options: hosts, placeholder: "例如 excalidraw.com" }],
+    save: async ({ url }) => {
+      const text = url.trim();
+      const address = /^https?:\/\//i.test(text) ? text : `https://${text}`;
+      const host = /\s/.test(text) ? "" : hostOf(address);
+      if (!host.includes(".") && !host.startsWith("localhost")) throw new Error("这个网址不对，再检查一下。");
+      // Must be called before anything is awaited, or Chrome no longer counts it as the user's click.
+      const panel = chrome.sidePanel.open({ windowId: chrome.windows.WINDOW_ID_CURRENT }).catch(() => {});
+      await chrome.tabs.create({ url: address });
+      await panel;
+    } });
+}
+$("record").onclick = openRecord;
+
+$("more").onclick = event => openMenu(event.currentTarget, [
+  { label: "备份资料库", run: () => attempt(async () => {
+    toast("正在备份，图片多时要等一会儿");
+    await downloadArchive(await backupLibrary());
+    toast("备份已存好");
+  }) },
+  { label: "恢复备份", run: () => $("backup-file").click() }
+]);
 $("backup-file").onchange = () => {
   const [file] = $("backup-file").files;
   $("backup-file").value = "";
-  if (!file) return;
-  void run(async () => {
-    const result = await restoreLibrary(file);
+  if (file) void attempt(async () => {
+    toast("正在恢复…");
+    const { added } = await restoreLibrary(file);
     await refresh();
-    showStatus(status, `备份已恢复 · 读取 ${result.projects} 个项目，新增 ${result.added} 张截图。`, "success");
-  }, "正在校验和恢复备份…");
+    toast(added ? `恢复好了，多了 ${added} 张图` : "恢复好了，里面的图这里都已经有了");
+  });
 };
 
-function refreshFromStorage() {
-  if (initialized) void refresh().catch(error => showStatus(status, errorText(error), "error"));
-}
-changes.onmessage = refreshFromStorage;
-chrome.storage.onChanged.addListener((updates, area) => {
-  if (area === "session" && RECORDER_KEY in updates) refreshFromStorage();
-});
+$("search").oninput = () => {
+  query = $("search").value.trim().toLowerCase();
+  if (route.tab === "comps") componentsPage($("view"), context(), productChips(componentProjects(lib)));
+  else results();
+};
 
-void getShortcut().then(shortcut => setShortcut($("empty-keys"), shortcut)).catch(() => {});
+// ---- Live updates -----------------------------------------------------------------
 
-async function init() {
-  await refresh();
-  initialized = true;
-  if ((params.has("archived") || params.has("export")) && params.get("flowId") === ids.flowId && locate(state, ids).flow?.completedAt) {
-    revealDirectory(ids);
-    history.replaceState(null, "", workspaceUrl(ids));
-    showStatus(status, "流程已保存到本机资料库。", "success");
-  }
-  if (params.has("create") || params.has("finish")) history.replaceState(null, "", workspaceUrl(ids));
-  if (params.has("create")) openCreate();
-  if (params.has("finish") && params.get("flowId") === ids.flowId) await completeArchive(ids);
+// Another window saved something. Never rebuild under someone who is typing.
+const typing = () => $("view").contains(document.activeElement) && document.activeElement.matches("input,textarea")
+  || Boolean(document.querySelector("dialog[open] :is(input,textarea):focus"));
+let timer;
+function changed() {
+  stale = true;
+  clearTimeout(timer);
+  timer = setTimeout(() => { if (stale && !typing()) void refresh().catch(error => toast(error.message)); }, 250);
 }
-void init().catch(error => showStatus(status, errorText(error), "error"));
+changes.onmessage = changed;
+document.addEventListener("focusout", () => { if (stale) changed(); });
+chrome.storage.onChanged.addListener((updates, area) => { if (area === "session" && RECORDER_KEY in updates) changed(); });
+
+void refresh().catch(error => toast(error.message));

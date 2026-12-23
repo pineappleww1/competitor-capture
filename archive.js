@@ -1,6 +1,7 @@
 import { checkDraft, cleanInventory, cleanSampleFields } from "./component-model.js";
 import { changeState, readImage, readState } from "./db.js";
 import { cropBounds, regionStyle, stepKind, validRegion } from "./recording-state.js";
+import { validIcon } from "./site.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -168,7 +169,7 @@ article{border-top:1px solid #ccd7cc;padding:24px 0}img{display:block;max-width:
 details{margin-top:12px}summary{color:#0d6051;cursor:pointer;margin-bottom:8px}
 nav{padding:6px 0 24px}li{padding:3px 0}header{margin-bottom:24px}
 </style></head><body><main><header><div class="meta">${escapeHtml(project.name)} / ${escapeHtml(module.name)}</div>
-<h1>${escapeHtml(flow.name)}</h1><p class="meta">${flow.steps.length} 个步骤 · ${flow.completedAt ? escapeHtml(format(flow.completedAt)) + " 归档" : "录制草稿"}</p></header>
+<h1>${escapeHtml(flow.name)}</h1><p class="meta">${flow.steps.length} 个步骤 · ${flow.completedAt ? escapeHtml(format(flow.completedAt)) + " 录完" : "还没录完"}</p>${flow.note ? `<p class="note"><strong>哪里值得学</strong> · ${escapeHtml(flow.note)}</p>` : ""}</header>
 <nav aria-label="步骤目录"><ol>${index}</ol></nav>${nodes}</main></body></html>`;
 }
 
@@ -263,6 +264,9 @@ export function checkLibrary(payload) {
       if (value.changes && typeof value.changes === "object") step.changes = value.changes;
       const focus = validRegion(value.focus);
       if (focus) step.focus = focus;
+      if (string(value.eventId, 80)) step.eventId = value.eventId;
+      const target = validRegion(value.click);
+      if (target && string(value.click.on, 80)) step.click = { ...target, on: value.click.on };
       return step;
     }
     requireValid(string(value.name, 80) && value.name.trim());
@@ -270,9 +274,14 @@ export function checkLibrary(payload) {
     if (key === "flows") {
       requireValid(value.completedAt === null || timestamp(value.completedAt));
       if (string(value.goal,300)) clean.goal=value.goal;
+      if (string(value.note,3000)) clean.note=value.note;
       clean.completedAt = value.completedAt;
       if (value.autoModule === true) clean.autoModule = true;
       if (value.autoName === true) clean.autoName = true;
+    }
+    if (key === "projects") {
+      if (validIcon(value.icon)) clean.icon = value.icon;
+      if (Array.isArray(value.sites)) clean.sites = value.sites.filter(host => string(host, 255)).slice(0, 20);
     }
     const children = { projects: "modules", modules: "flows", flows: "steps" }[key];
     requireValid(Array.isArray(value[children]));

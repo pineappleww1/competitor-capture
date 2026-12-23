@@ -35,6 +35,7 @@ function reviewHint(previous, step) {
 function flowOverview(flow) {
   const lines = [`# ${literal(flow.name)}`, "", `录制状态：${flow.completedAt ? "已归档" : "草稿"} · ${flow.steps.length} 个步骤`, ""];
   if (flow.goal) lines.push("想验证什么：" + literal(flow.goal), "");
+  if (flow.note) lines.push("哪里值得学：" + literal(flow.note), "");
   if (!flow.steps.length) return lines.concat("尚未记录截图。").join("\n");
   lines.push(`首张：${flow.steps[0].ref}。最后观察：${flow.steps.at(-1).ref}。业务结果需结合截图核实。`, "");
   for (const step of flow.steps) {
@@ -68,6 +69,7 @@ function closureNotes(flow) {
 
 export async function exportProject(project) {
   const docs = await aiDocFiles();
+  const { icon, ...details } = project;
   const files = [];
   let imageCount = 0;
   const modules = [];
@@ -122,7 +124,7 @@ export async function exportProject(project) {
     }
   }
   index.push("", `共 ${modules.length} 个模块、${stepCount} 个步骤、${imageCount} 份流程内去重后的原图文件。`);
-  const manifest = { format: "competitor-capture-project", version: 2, exportedAt: new Date().toISOString(), project: { ...project, modules } };
+  const manifest = { format: "competitor-capture-project", version: 2, exportedAt: new Date().toISOString(), project: { ...details, modules } };
   const uiState = await readState();
   const samples = (uiState.uiSamples || []).filter(s => s.projectId === project.id);
   const inventories = (uiState.uiInventories || []).filter(s => s.projectId === project.id);

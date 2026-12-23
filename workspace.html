@@ -6,122 +6,22 @@
   <title>竞品影档</title>
   <link rel="icon" href="icons/32.png">
   <link rel="stylesheet" href="styles.css">
+  <script src="select-component.js" defer></script>
+  <script src="component-spec.js" defer></script>
   <script type="module" src="workspace.js"></script>
 </head>
-<body class="workbench">
-  <header class="topbar">
-    <div class="brand"><img src="icons/48.png" alt="" width="34" height="34"><span>竞品影档</span></div>
-    <div class="top-actions">
-      <a class="button" href="components.html">我的组件库</a>
-      <div class="storage-label"><span></span>本机资料库</div>
-      <button class="button quiet" id="import-button" type="button"><span data-icon="upload"></span><span>恢复备份</span></button>
-      <button class="button" id="backup-button" type="button"><span data-icon="download"></span><span>备份资料库</span></button>
-      <input id="backup-file" type="file" accept=".zip,application/zip" hidden>
+<body>
+  <header class="top" id="top" hidden>
+    <div class="brand"><img src="icons/48.png" alt="" width="28" height="28">竞品影档</div>
+    <nav aria-label="资料库" id="tabs"></nav>
+    <div class="search" id="search-box"><label><span class="ico" id="search-icon"></span><input id="search" type="search" aria-label="搜索" autocomplete="off"></label></div>
+    <div class="end">
+      <button class="round" id="more" type="button" aria-label="更多" title="更多" aria-expanded="false"></button>
+      <button class="pill go" id="record" type="button"></button>
     </div>
   </header>
-
-  <div class="layout">
-    <aside class="sidebar" aria-label="项目目录">
-      <div class="sidebar-title"><h2>竞品项目</h2><button id="new-flow" class="icon-button" type="button" title="新建项目或流程" aria-label="新建项目或流程"><span data-icon="plus"></span></button></div>
-      <nav id="tree" class="project-tree" aria-label="项目与流程"></nav>
-      <div id="recording-summary" class="sidebar-status" hidden></div>
-    </aside>
-    <main class="workspace" id="workspace">
-      <p id="workspace-status" class="status" role="status" aria-live="polite" hidden></p>
-      <section id="empty-workspace" class="starter" hidden>
-        <div class="starter-content">
-          <div class="starter-icon" data-icon="camera" data-size="28"></div>
-          <h1>新建一条交互流程</h1>
-          <p>填好竞品项目名称，把调研时遇到的页面、弹窗、提交结果依次截下来。</p>
-          <button class="button primary" id="start-setup" type="button"><span data-icon="plus"></span>新建流程</button>
-        </div>
-        <div class="starter-guide" aria-label="使用步骤">
-          <div><span class="guide-icon" data-icon="folder"></span><strong>填写项目名称</strong><span>竞品项目 / 功能模块 / 流程</span></div>
-          <div><span class="guide-icon" data-icon="camera"></span><strong>逐步截图</strong><span>从起始状态一直记录到操作结果</span></div>
-          <div><span class="guide-icon" data-icon="archive"></span><strong>完成并归档</strong><span>在本机资料库查看完整流程</span></div>
-        </div>
-      </section>
-      <section id="flow-view" hidden>
-        <div class="flow-header">
-          <div class="breadcrumbs" id="breadcrumbs"></div>
-          <div class="flow-head-row">
-            <div class="flow-heading"><h1 id="flow-name"></h1><div class="flow-meta" id="flow-meta"></div></div>
-            <div class="flow-actions" id="flow-actions"></div>
-          </div>
-        </div>
-        <details id="flow-goal"><summary>想验证什么</summary>
-          <form id="goal-form"><input id="goal-value" aria-label="想验证什么" maxlength="300"><button class="button" type="submit">保存目标</button></form>
-        </details>
-        <div id="empty-flow" class="empty-flow" hidden>
-          <div class="empty-marker" data-icon="camera" data-size="24"></div>
-          <h2>等待第一张截图</h2>
-          <p id="empty-help"></p>
-          <div id="empty-keys" class="keys"></div>
-        </div>
-        <div class="review-layout" id="flow-review" hidden>
-          <aside class="step-rail" aria-label="交互步骤">
-            <h2>交互步骤 <span id="step-count"></span></h2>
-            <ol id="step-list"></ol>
-          </aside>
-          <article class="step-view" id="step-view" aria-label="当前步骤"></article>
-        </div>
-      </section>
-    </main>
-  </div>
-
-  <div id="directory-actions" popover="auto" role="group" aria-label="目录操作"></div>
-  <dialog id="directory-dialog" aria-labelledby="directory-title">
-    <form id="directory-form">
-      <div class="dialog-head"><h2 id="directory-title"></h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
-      <p id="directory-description"></p>
-      <label id="directory-label" for="directory-name">名称</label>
-      <input id="directory-name" name="name" maxlength="80" required>
-      <p class="status" id="directory-status" role="status" hidden></p>
-      <div class="dialog-actions"><button class="button" id="directory-cancel" data-dismiss type="button">取消</button><button class="button primary" id="directory-submit" type="submit">创建</button></div>
-    </form>
-  </dialog>
-
-  <dialog id="create-dialog">
-    <form id="create-form">
-      <div class="dialog-head"><h2>新建交互流程</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
-      <p>只需填写竞品项目。模块留空时，归档会根据录制内容自动归类。</p>
-      <label for="project-name">竞品项目</label>
-      <input id="project-name" name="project" maxlength="80" required role="combobox" autocomplete="off"
-        aria-autocomplete="list" aria-controls="project-options" aria-expanded="false" placeholder="输入新项目名称，或选择已有项目">
-      <ul id="project-options" class="flow-options" role="listbox" aria-label="已有竞品项目" hidden></ul>
-      <label for="module-name">功能模块（选填）</label>
-      <input id="module-name" name="module" maxlength="80" role="combobox" autocomplete="off"
-        aria-autocomplete="list" aria-controls="module-options" aria-expanded="false" placeholder="输入新模块名称，或选择已有模块">
-      <ul id="module-options" class="flow-options" role="listbox" aria-label="当前项目的功能模块" hidden></ul>
-      <label for="new-goal">想验证什么（选填）</label>
-      <textarea id="new-goal" name="goal" rows="2" maxlength="300" placeholder="例如：商机赢单前要填哪些字段？订单缺少产品时怎样补录？"></textarea>
-      <details id="custom-names"><summary>手动指定流程名称</summary>
-      <label for="new-flow-name">交互流程</label>
-      <input id="new-flow-name" name="flow" maxlength="80" placeholder="例如 新建审批并提交">
-      </details>
-      <p class="status" id="create-status" role="status" hidden></p>
-      <div class="dialog-actions"><button class="button" type="button" data-dismiss>取消</button><button class="button primary" type="submit">创建并开始录制</button></div>
-    </form>
-  </dialog>
-
+  <div id="view"></div>
+  <input id="backup-file" type="file" accept=".zip,application/zip" hidden>
   <input id="step-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-  <dialog id="note-dialog">
-    <form id="note-form">
-      <div class="dialog-head"><h2>编辑步骤</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
-      <label for="action-name">操作或页面状态</label>
-      <input id="action-name" name="action" maxlength="120" placeholder="例如 点击保存，出现成功提示">
-      <label for="step-result">页面反馈</label>
-      <input id="step-result" name="result" maxlength="180" placeholder="例如 已打开审批详情">
-      <label for="step-note">观察笔记</label>
-      <textarea id="step-note" name="note" maxlength="3000" rows="5" placeholder="记录值得分析的交互细节"></textarea>
-      <p class="status" id="note-status" role="status" hidden></p>
-      <div class="dialog-actions"><button class="button" type="button" data-dismiss>取消</button><button class="button primary" type="submit">保存步骤</button></div>
-    </form>
-  </dialog>
-
-  <dialog class="image-dialog" id="image-dialog">
-    <div class="dialog-head"><h2 id="image-title">截图原图</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭"><span data-icon="close"></span></button></div>
-    <div id="full-image-slot"></div>
-  </dialog>
 </body>
 </html>

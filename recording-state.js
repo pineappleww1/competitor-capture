@@ -30,3 +30,22 @@ export function cropBounds(region, width, height) {
   const bottom = Math.min(height, Math.ceil((rect.y + rect.h) * height) + padding);
   return { left, top, width: right - left, height: bottom - top };
 }
+
+// What people read: 点击「分享」. The stored action keeps its original wording for exports.
+export function stepName(step) {
+  if (step.kind === "baseline" && step.action === "自动录制起点") return "开始的画面";
+  const name = step.action || step.title || "没有名字的一步";
+  const click = /^点击 (?!.* → )(.+)$/.exec(name);
+  return click ? `点击「${click[1]}」` : name;
+}
+
+// Where the next click landed, drawn on the picture that was on screen at that moment.
+export function clickMarks(steps) {
+  const marks = steps.map(() => null);
+  const at = new Map(steps.map((step, index) => [step.eventId, index]));
+  steps.forEach((step, index) => {
+    const shown = step.click?.on ? at.get(step.click.on) : undefined;
+    if (shown !== undefined && shown < index && steps[shown].imageStatus !== "missing") marks[shown] ??= validRegion(step.click);
+  });
+  return marks;
+}

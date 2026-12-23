@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {cleanTokens,parseDraft,checkDraft,draftFromSample,flatTokens,tokenRows,cleanSampleFields,designTokens,tokensCss,rulesPrompt,cleanInventory} from "../component-model.js";
 import {checkLibrary} from "../archive.js";
 import {changes} from "../db.js";
-import {ask} from "../component-ask.js";
 import {readFileSync} from "node:fs";
 test.after(() => changes.close());
 const R = globalThis.researchRules;
@@ -199,27 +198,3 @@ function fakeDialog() {
   return d;
 }
 
-test("删除确认：先重命名再删除，按 Esc 不会删除；回车提交的是「确定」",async () => {
-  const d = fakeDialog();
-  const renaming = ask(d,{title:"重命名",text:"",value:"旧名"});
-  d.input.value = "新名";
-  d.close("ok");                                   // 保存
-  assert.equal(await renaming,"新名");
-  const esc = ask(d,{title:"删除？",text:""});
-  d.close();                                       // Esc: no return value of its own
-  assert.equal(await esc,false);
-  const cancel = ask(d,{title:"删除？",text:""});
-  d.close("cancel");
-  assert.equal(await cancel,false);
-  const ok = ask(d,{title:"删除？",text:""});
-  d.close("ok");
-  assert.equal(await ok,true);
-  const renameEsc = ask(d,{title:"重命名",text:"",value:"x"});
-  d.close();
-  assert.equal(await renameEsc,null);
-  // Enter submits the form's default button = its first submit button, which must be 确定.
-  const html = readFileSync(new URL("../components.html", import.meta.url),"utf8");
-  const form = html.slice(html.indexOf('<dialog id="ask">'), html.indexOf("</dialog>", html.indexOf('<dialog id="ask">')));
-  const firstSubmit = form.match(/<button[^>]*type="submit"[^>]*>/)[0];
-  assert.match(firstSubmit,/value="ok"/);
-});
