@@ -52,12 +52,13 @@ export const validIcon = value => typeof value === "string" && value.length <= 1
   && /^data:image\/(png|x-icon|vnd\.microsoft\.icon|svg\+xml|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : "";
 
 // Injected into the page. Must stay self-contained.
-export async function readSite() {
+export async function readSite(withIcon = true) {
   const meta = name => document.querySelector(`meta[property="${name}"],meta[name="${name}"]`)?.content ?? "";
   const links = [...document.querySelectorAll('link[rel~="icon" i],link[rel="apple-touch-icon" i]')]
     .map(link => ({ href: link.href, size: parseInt(link.sizes?.value) || (/svg/.test(link.type + link.href) ? 96 : 24) }))
     .sort((a, b) => Math.abs(a.size - 96) - Math.abs(b.size - 96)).map(link => link.href);
   let icon = "";
+  if (!withIcon) return { siteName: meta("og:site_name"), appName: meta("application-name"), title: document.title, icon };
   const stop = AbortSignal.timeout(2500);
   for (const href of [...links.slice(0, 3), new URL("/favicon.ico", location.href).href]) {
     try {

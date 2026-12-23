@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hostOf, productName, projectForHost, siteLabel, validIcon } from "../site.js";
-import { clickMarks, stepName } from "../recording-state.js";
+import { clickMarks, stepName, stepResult } from "../recording-state.js";
 import { hexColor, mainValues } from "../component-model.js";
 import { describeState } from "../state-difference.js";
 import { checkLibrary } from "../archive.js";
@@ -47,6 +47,12 @@ test("步骤名给人看的写法", () => {
   assert.equal(stepName({ kind: "auto", action: "点击 a → 点击 b" }), "点击 a → 点击 b");
   assert.equal(stepName({ kind: "baseline", action: "自动录制起点" }), "开始的画面");
   assert.equal(stepName({ kind: "manual", action: "", title: "订单" }), "订单");
+});
+
+test("页面反馈只留有内容的部分", () => {
+  assert.equal(stepResult({ result: "点击后的页面状态 · 未等稳定（后续操作打断） · 早期画面" }), "");
+  assert.equal(stepResult({ result: "弹窗 · 新建订单 · 截图时页面仍在变化" }), "弹窗 · 新建订单");
+  assert.equal(stepResult({}), "");
 });
 
 test("组件数值：色号、单位，去掉没有信息的行", () => {

@@ -21,7 +21,7 @@ $("settings").innerHTML = icon("settings");
 $("library").innerHTML = icon("library");
 
 const send = async message => {
-  const reply = await chrome.runtime.sendMessage({ ...message, tabId: tab?.id, windowId: tab?.windowId });
+  const reply = await chrome.runtime.sendMessage({ icon: site?.icon, ...message, tabId: tab?.id, windowId: tab?.windowId });
   if (!reply || reply.error) throw new Error(reply?.error || "没成功，请再试一次。");
   return reply;
 };
@@ -160,7 +160,19 @@ function liveView(flow) {
     row.querySelector("small").textContent = index + 1;
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
   });
-  if (!flow.steps.length) list.append(h("li", { class: "empty" }, "在网页上点一下，这里就多一步"));
+  // Show the click at once; its picture follows when the page has settled.
+  const waiting = recorder?.recording.sessionId === lib.recording?.sessionId
+    ? Object.values(recorder.tracks ?? {}).find(track => track.pending && !track.error)?.pending : null;
+  const shownWait = list.querySelector(".waiting");
+  if (shownWait?.dataset.id !== waiting?.id) {
+    shownWait?.remove();
+    if (waiting) {
+      list.append(h("li", { class: "waiting rise", "data-id": waiting.id }, h("span", { class: "thumb" }),
+        h("span", { class: "words" }, h("small", {}, "正在截图…"), h("span", {}, stepName({ kind: "auto", action: waiting.actions?.[0] ?? "" })))));
+      added = true;
+    }
+  } else if (shownWait) list.append(shownWait);
+  if (!flow.steps.length && !waiting) list.append(h("li", { class: "empty" }, "在网页上点一下，这里就多一步"));
   if (added && atEnd) list.scrollTop = list.scrollHeight;
 }
 

@@ -147,6 +147,13 @@ function rememberSite(state, project, site) {
   if (icon) project.icon ??= icon;
 }
 
+export function setSiteIcon(host, icon) {
+  return changeState(state => {
+    const project = state.projects.find(item => item.sites?.includes(host));
+    if (project && !project.icon && validIcon(icon)) project.icon = icon;
+  });
+}
+
 export function findFlow(state, flowId) {
   for (const project of state.projects) for (const module of project.modules) {
     const flow = module.flows.find(item => item.id === flowId);

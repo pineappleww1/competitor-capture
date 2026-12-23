@@ -1,5 +1,5 @@
 import { armPicker, disarmPicker, runInventory, saveSample } from "./component-capture.js";
-import { changes, createRecordingFlow, finishFlow, locate, readImage, readState, removeFlow, saveCapture } from "./db.js";
+import { changes, createRecordingFlow, finishFlow, locate, readImage, readState, removeFlow, saveCapture, setSiteIcon } from "./db.js";
 import { hostOf, productName, projectForHost, readSite } from "./site.js";
 import { RECORDER_KEY, readRecorder } from "./recording-state.js";
 import { describeState } from "./state-difference.js";
@@ -66,15 +66,22 @@ chrome.action.onClicked.addListener(tab => {
   void enqueue(() => reopenPage(tab.id)).catch(() => {});
 });
 
-async function siteOf(tab) {
+// The icon can take seconds to download, so nothing waits for it: the panel usually has it already,
+// and otherwise it is added to the product afterwards.
+async function siteOf(tab, icon = "") {
   const host = hostOf(tab.url);
   const project = projectForHost(await readState(), host);
   let page = { title: tab.title };
   try {
-    const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readSite });
+    const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readSite, args: [false] });
     if (result?.result) page = result.result;
   } catch { /* The address and title are enough for a name. */ }
-  return { host, icon: page.icon, name: project?.name ?? productName({ ...page, host }) };
+  return { host, icon, name: project?.name ?? productName({ ...page, host }) };
+}
+
+function addIcon(tab) {
+  void chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readSite, args: [true] })
+    .then(([result]) => result?.result?.icon && setSiteIcon(hostOf(tab.url), result.result.icon)).catch(() => {});
 }
 
 async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immediate = false, allowLoading = false) {
@@ -189,7 +196,7 @@ async function startRecorder(message) {
   try {
     const eventId = `start-${recorder.token}`;
     const view = await armRecorder(recorder, tab.id, eventId);
-    const first = await screenshot(tab, tab.url, true);
+    const first = await screenshot(tab, tab.url, true, false, true);
     if (!first) throw new Error("网页还在打开，等它打开后再开始。");
     track.lastView = view;
     await save(tab, state.recording, first, { kind: "baseline", eventId, snapshot:view.snapshot, heading: view.heading,
@@ -222,7 +229,8 @@ const previews = new Map();
 const armedDocuments = new Map();
 function startPreview(message, sender) {
   const key = message.id;
-  if (previews.has(key)) return;
+  // After a page load the same step continues in a new document; the old document's frame no longer counts.
+  if (previews.get(key)?.documentId === sender.documentId) return;
   const frame = { documentId:sender.documentId, token:message.token, menu:message.menu, early:message.early };
   frame.shot = (async () => {
     let armed = armedDocuments.get(sender.tab.id);
@@ -270,7 +278,7 @@ async function receivePage(message, sender) {
     if (open) after = {...after,openMenuKey:open.key};
     const details = await describeState(pending, after, null, null, false);
     await save(tab, recorder.recording, shot ?? {image:null,metadata:{url:after.url,title:after.title,at:new Date().toISOString()}},
-      {...details, eventId:pending.id, ...(pending.target && {click:pending.target}), result:details.result.slice(0,145)+" · 未等稳定（后续操作打断）"+(uncertain ? " · 可能含下一次按下后的变化" : "")+(shot?.early ? " · 展开早期画面" : ""),
+      {...details, eventId:pending.id, ...(pending.target && {click:pending.target}), result:details.result.slice(0,145)+" · 未等稳定（后续操作打断）"+(uncertain ? " · 可能含下一次按下后的变化" : "")+(shot?.early ? " · 早期画面" : ""),
         imageStatus:shot ? "captured" : "missing", ...(!shot && {imageReason:previews.get(pending.id)?.reason || "下一次操作前未取得可验证的画面"}), snapshot:after.snapshot,heading:after.heading,section:sectionOf(after),kind:"auto"});
     track.lastView=after;
     track.pending=null;
@@ -278,7 +286,7 @@ async function receivePage(message, sender) {
   if (message.type === "auto-interrupt") {
     if (track.pending?.id !== message.id) return;
     if (await matchingPreview(message.id, sender, message, message.menu, true)) return;
-    const shot = await screenshot(tab, message.url, false, true).catch(() => null);
+    const shot = await screenshot(tab, message.url, false, true, true).catch(() => null);
     provisional.set(tabId, { token: recorder.token, documentId: sender.documentId,
       id: message.id, key: message.key, shot });
     if (provisional.size > 8) provisional.delete(provisional.keys().next().value);
@@ -308,7 +316,7 @@ async function receivePage(message, sender) {
   if (track.pending?.id !== message.id || message.after.url !== track.url) return;
   try {
     const preview = message.menu && await matchingPreview(message.id, sender, message, message.menu);
-    const shot = preview || await screenshot(tab, track.url);
+    const shot = preview || await screenshot(tab, track.url, false, false, Boolean(message.timedOut));
     if (!shot) return { retry: true };
     const check = await chrome.tabs.sendMessage(tabId, { type: "recorder-verify", token: recorder.token, id: message.id, menu: message.menu, capturedAt: shot.capturedAt },
       { documentId: sender.documentId });
@@ -333,12 +341,12 @@ async function receivePage(message, sender) {
   }
 }
 
-async function reopenPage(tabId) {
+async function reopenPage(tabId, evenLoading = false) {
   const recorder = await readRecorder();
   const track = recorder?.tracks?.[tabId];
   if (!track) return;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab || tab.status === "loading") return;
+  if (!tab || !evenLoading && tab.status === "loading") return;
   try {
     if (!origin(tab.url)) throw new Error("换到新网站了，点一下右上角的图标接着录。");
     if (tab.url !== track.url) {
@@ -369,7 +377,7 @@ const panelActions = {
     const tab = await panelTab(message);
     const recorder = await readRecorder();
     if (Object.values(recorder?.tracks ?? {}).some(track => track.pending)) throw new Error("上一步截图还没存完，稍等一下再开始。");
-    const site = await siteOf(tab);
+    const site = await siteOf(tab, message.icon);
     const ids = await createRecordingFlow(site.name, "", "", "", site);
     try {
       await startRecorder({ ...message, flowId: ids.flowId });
@@ -378,6 +386,7 @@ const panelActions = {
       await removeFlow(ids.flowId).catch(() => {});
       throw error;
     }
+    if (!site.icon) addIcon(tab);
     return { ok: true, ...ids };
   },
   async "finish"(message) {
@@ -390,12 +399,12 @@ const panelActions = {
   },
   async "arm-picker"(message) {
     const tab = await panelTab(message);
-    return armPicker(tab, await siteOf(tab));
+    return armPicker(tab, await siteOf(tab, message.icon));
   },
   "disarm-picker": message => disarmPicker(message.tabId),
   async "ui-inventory"(message) {
     const tab = await panelTab(message);
-    return runInventory(tab, await siteOf(tab));
+    return runInventory(tab, await siteOf(tab, message.icon));
   }
 };
 
@@ -447,6 +456,10 @@ function navigated(event) {
   }).catch(() => {});
 }
 
+// Usable long before every advert and tracker has finished loading; clicks count from here on.
+chrome.webNavigation.onDOMContentLoaded.addListener(event => {
+  if (event.frameId === 0) void enqueue(() => reopenPage(event.tabId, true)).catch(() => {});
+});
 chrome.webNavigation.onCommitted.addListener(navigated);
 chrome.webNavigation.onHistoryStateUpdated.addListener(navigated);
 chrome.webNavigation.onReferenceFragmentUpdated.addListener(navigated);

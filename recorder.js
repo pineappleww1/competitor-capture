@@ -26,7 +26,10 @@
   ].join(",");
   const POLL_MS = 150;
   const SETTLE_MS = 750;
-  const MAX_UNSTABLE_MS = 18000;
+  // A page that never stops moving (carousels, looping demos) is photographed as it is.
+  const MAX_UNSTABLE_MS = 5000;
+  // Same for a loading indicator that never goes away.
+  const MAX_WAIT_MS = 15000;
   const normalizeWait = value => [3000, 6000].includes(value) ? value : 0;
   let maskContacts = true;
   let minimumWait = 0;
@@ -182,7 +185,9 @@
     pending.sawLoading ||= after.busy;
     const quiet = now - lastChange >= (promptOnly ? 150 : SETTLE_MS);
     const ready = !after.busy && quiet && elapsed >= Math.max(minimumWait, promptOnly ? 350 : pending.expectMenu ? 6000 : 2000);
-    return { ready, timedOut: !after.busy && !ready && now - (pending.lastBusyAt ?? pending.started) >= MAX_UNSTABLE_MS };
+    const patience = Math.max(MAX_UNSTABLE_MS, minimumWait, pending.expectMenu ? 6000 : 0);
+    return { ready, timedOut: !ready && (elapsed >= MAX_WAIT_MS
+      || !after.busy && now - (pending.lastBusyAt ?? pending.started) >= patience) };
   }
 
   function sample() {
@@ -244,6 +249,19 @@
         void tell({type:"auto-preview", id, url:v.url, menu:menu?.key || "", early:v.busy || Boolean(menu && !menu.readable)});
       };
       previewTimer = setTimeout(preview, 80);
+    } else {
+      // A spare picture taken early. It is used only when the next click arrives before the page settles.
+      const candidate = pending;
+      const spare = () => {
+        if (pending !== candidate || document.hidden) return;
+        const v = view(false);
+        if (v.busy && performance.now() - candidate.started < 2000) {
+          previewTimer = setTimeout(spare, POLL_MS);
+          return;
+        }
+        void tell({ type: "auto-preview", id, url: v.url, menu: "", early: true });
+      };
+      previewTimer = setTimeout(spare, 600);
     }
   }
 

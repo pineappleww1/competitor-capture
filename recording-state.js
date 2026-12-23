@@ -39,6 +39,12 @@ export function stepName(step) {
   return click ? `点击「${click[1]}」` : name;
 }
 
+// What visibly happened, without the recorder's own remarks about timing.
+export function stepResult(step) {
+  const text = (step.result ?? "").replace(/ · (?:未等稳定（后续操作打断）|可能含下一次按下后的变化|展开早期画面|早期画面|截图时页面仍在变化)/g, "");
+  return ["点击后的页面状态", "相较上一张，未检测到明显画面变化", "开始记录时的页面状态", "界面局部变化", "可见界面发生变化", "浏览器视口发生变化"].includes(text) ? "" : text;
+}
+
 // Where the next click landed, drawn on the picture that was on screen at that moment.
 export function clickMarks(steps) {
   const marks = steps.map(() => null);

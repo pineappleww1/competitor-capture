@@ -110,6 +110,8 @@ textarea.field { resize: vertical; line-height: 1.6; display: block; }
 .steps .words small { display: block; color: var(--muted); font-size: 13px; }
 .steps .round { opacity: 0; color: var(--muted); }
 .steps li:hover .round, .steps .round:focus-visible { opacity: 1; }
+.waiting .thumb { background: var(--tile); animation: breathe 1.2s ease-in-out infinite; }
+@keyframes breathe { 50% { background: #d3ddd1; } }
 .steps .empty { display: grid; place-items: center; min-height: 160px; color: var(--muted); text-align: center; }
 .notice { flex: none; border-radius: 16px; background: #fdeee9; padding: 12px 14px; display: grid; gap: 10px; }
 .notice .pill { background: #fff; }

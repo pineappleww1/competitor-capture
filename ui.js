@@ -1,5 +1,5 @@
 import { readImage } from "./db.js";
-import { stepName } from "./recording-state.js";
+import { stepName, stepResult } from "./recording-state.js";
 
 const paths = {
   search: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/>',
@@ -160,7 +160,7 @@ export function flowText(project, flow) {
   const lines = [`${project.name}：${flow.name}`];
   if (flow.goal) lines.push(`想验证：${flow.goal}`);
   flow.steps.forEach((step, index) => {
-    lines.push(`${index + 1}. ${stepName(step)}${step.result ? ` → ${step.result}` : ""}${step.url ? `（${step.url}）` : ""}`);
+    lines.push(`${index + 1}. ${stepName(step)}${stepResult(step) ? ` → ${stepResult(step)}` : ""}${step.url ? `（${step.url}）` : ""}`);
     if (step.note) lines.push(`   笔记：${step.note}`);
   });
   if (flow.note) lines.push(`值得学：${flow.note}`);

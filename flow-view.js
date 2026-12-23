@@ -1,5 +1,5 @@
 import { editStep, insertStep, moveStep, removeFlow, removeStep, restoreFlow, restoreStep, startRecording, updateFlow } from "./db.js";
-import { clickMarks, stepName, validRegion } from "./recording-state.js";
+import { clickMarks, stepName, stepResult, validRegion } from "./recording-state.js";
 import { downloadArchive, exportFlow, sourceUrl } from "./archive.js";
 import { askForm } from "./dialogs.js";
 import { appIcon, attempt, autosave, copyText, flowMeta, flowText, h, iconButton, iconSlot, openMenu, pictureSize, ring, shot, toast } from "./ui.js";
@@ -65,7 +65,7 @@ function stripStep(step, index) {
   return h("button", { onclick: () => ctx.go({ flowId: place.flow.id, step: step.id }) },
     frame(step, 1100, marks[index] && ring(marks[index])),
     h("span", { class: "cap" }, h("span", {}, index + 1), h("span", {}, h("strong", {}, stepName(step)),
-      step.result && h("small", {}, step.result), step.note && h("small", {}, step.note))));
+      stepResult(step) && h("small", {}, stepResult(step)), step.note && h("small", {}, step.note))));
 }
 
 // The box takes the picture's own proportions, so anything drawn on top sits where it was on the page.
@@ -251,7 +251,7 @@ function view(index) {
             setPlaying(!viewer.playing);
           } }, viewer.playing ? "暂停" : "播放"),
           h("button", { class: "pill", "data-keep": "next", disabled: index === flow.steps.length - 1, onclick: () => walk(1) }, "下一步"))),
-      h("div", { class: "side" }, title, step.result && h("small", {}, step.result), note,
+      h("div", { class: "side" }, title, stepResult(step) && h("small", {}, stepResult(step)), note,
         url && h("a", { href: url, target: "_blank", rel: "noreferrer", title: url }, "打开当时的网页")))
   ];
   // A visible toast lives in this dialog too; keep it across steps.
