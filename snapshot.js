@@ -1,6 +1,6 @@
 // Runs in the extension's isolated world; no page scripts or network access.
 (() => {
-  const itemSelector = ".ant-form-item,.el-form-item,.arco-form-item,.ivu-form-item,.form-group,[data-field]";
+  const itemSelector = ".ant-form-item,.el-form-item,.arco-form-item,.ivu-form-item,.t-form__item,.semi-form-field,.n-form-item,[data-slot=form-item],.form-group,[data-field]";
   const controlSelector =
     "input:not([type=password]):not([type=hidden]),select,textarea,[role=combobox],[contenteditable=true]";
   const messages =
@@ -15,7 +15,7 @@
     "nav,aside,[role=navigation],[role=menubar],.ant-layout-sider,.ant-menu-root,.ant-menu-submenu-popup,.el-aside,.el-menu,.arco-layout-sider,.arco-menu";
   // Search bars above a list: their form items are filters, not fields of a record.
   const filterArea =
-    "[role=search],.ant-form-inline,.el-form--inline,.ant-pro-table-search,[class*=filter i],[class*=search-form i],[class*=searchForm i],[class*=query i],[class*=condition i]";
+    "[role=search],.ant-form-inline,.el-form--inline,.ant-pro-table-search,[class*=filter i]:not([class*=backdrop-filter i]),[class*=search-form i],[class*=searchForm i],[class*=query i],[class*=condition i]";
   const isNavigation = (el) => Boolean(el?.closest(navigationSelector));
   function inPage(el, root = document.querySelector("main,[role=main]")) {
     if (el.closest(overlaySelector)) return true;
@@ -24,7 +24,8 @@
     return !root || root.contains(el);
   }
   function formControl(el) {
-    const wrap = el.closest(itemSelector);
+    // A form shown in a dialog edits a record even when its rows carry no known form-item class.
+    const wrap = el.closest(itemSelector) || (el.closest(overlaySelector) && el.closest("form"));
     return Boolean(wrap && !wrap.parentElement?.closest(filterArea));
   }
   const scrub = (value, mask) =>
@@ -38,7 +39,37 @@
     String(value ?? "")
       .replace(/\s+/g, " ")
       .trim();
-  function fieldLabel(el) {
+  const itemLabel = "label,.ant-form-item-label,.el-form-item__label,.arco-form-label-item,.t-form__label";
+  const star = /^\s*[*＊]|[*＊]\s*$/;
+  // The required mark is often a decorative (aria-hidden) star, or drawn by the stylesheet.
+  function starred(el) {
+    const labels = [...(el.labels ?? []), el.closest(itemSelector)?.querySelector(itemLabel),
+      ...(el.getAttribute("aria-labelledby")?.split(/\s+/) ?? []).map((id) => document.getElementById(id))];
+    return labels.some((label) => label && (star.test(label.textContent) ||
+      ["::before", "::after"].some((part) => /[*＊]/.test(getComputedStyle(label, part).content))));
+  }
+  const selectRoot = ".ant-select,.el-select,.ivu-select,.arco-select,.t-select";
+  const chosenItem =
+    ".ant-select-selection-item,.ant-select-selection-selected-value,.ant-select-content-has-value,.el-select__selected-item:not(.el-select__input-wrapper):not(.is-transparent),.ivu-select-selected-value,.arco-select-view-value";
+  const placeholderText =
+    '[data-placeholder],[class~=placeholder],[class*=-placeholder]:not([class*="placeholder:"]),[class*=_placeholder],[class~=text-muted-foreground],[aria-hidden=true],svg,script,style';
+  // What a self-drawn select currently shows; its placeholder is not a value.
+  function shownChoice(el, label) {
+    const root = el.closest(selectRoot);
+    let words = root ? Array.from(root.querySelectorAll(chosenItem)).filter((n) => n.checkVisibility()).map((n) => norm(n.innerText)).filter(Boolean) : [];
+    if (!words.length && !el.matches("input,textarea,[data-placeholder]")) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const parent = n.parentElement, skip = parent.closest(placeholderText);
+        if (norm(n.data) && !(skip && skip !== el && el.contains(skip)) && parent.checkVisibility({ checkVisibilityCSS: true })) words.push(norm(n.data));
+      }
+      words = [words.join(" ")];
+    }
+    const value = words.join("、");
+    return value === label ? "" : value;
+  }
+  const fieldLabel = (el) => rawLabel(el).replace(/^(?:[*＊]\s*)+|(?:\s*[*＊])+$/g, "");
+  function rawLabel(el) {
     // Wrapping labels often contain a select; its options are not part of the field name.
     function labelText(label) {
       if (!label) return "";
@@ -66,7 +97,7 @@
         labelText(
           el
             .closest(itemSelector)
-            ?.querySelector("label,.ant-form-item-label,.el-form-item__label,.arco-form-label-item"),
+            ?.querySelector(itemLabel),
         ) ||
         el.placeholder ||
         el.name,
@@ -160,21 +191,19 @@
     function field(el) {
       const wrap = el.closest(itemSelector);
       const label = fieldLabel(el);
-      let value = el.value ?? el.innerText;
+      const choice = el.matches("[role=combobox]") && el.tagName !== "SELECT";
+      let value = choice && !el.matches("input,textarea") ? "" : el.value ?? el.innerText;
       if (el.tagName === "SELECT") value = Array.from(el.selectedOptions, (o) => o.text).join("、");
       else if (el.matches("[type=checkbox],[type=radio]")) value = el.checked ? "选中" : "未选中";
-      else if (el.matches("[role=combobox]") && !value)
-        value = el
-          .closest(".ant-select,.el-select")
-          ?.querySelector(".ant-select-selection-item,.el-select__selected-item")?.innerText;
+      else if (choice && !value) value = shownChoice(el, label);
       return {
         label: str(label),
-        type: el.getAttribute("type") || el.getAttribute("role") || el.localName,
+        type: (choice && el.tagName === "BUTTON" ? "combobox" : el.getAttribute("type")) || el.getAttribute("role") || el.localName,
         value: str(value, 180),
         required: !!(
           el.required ||
           el.getAttribute("aria-required") === "true" ||
-          /^\s*\*/.test(label) ||
+          starred(el) ||
           wrap?.matches(".is-required,.ant-form-item-required") ||
           wrap?.querySelector(".ant-form-item-required,.is-required")
         ),

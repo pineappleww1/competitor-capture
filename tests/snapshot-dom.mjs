@@ -98,3 +98,24 @@ test("10 · the side navigation is not a dropdown: no menu options from it", { s
   assert.deepEqual(nav, [["sidebar", true], ["dropdown", false]]);
   assert.deepEqual(snap.menus.map((m) => m.options), [["未跟进", "跟进中"]]);
 });
+
+test("shadcn / Base UI forms: chosen value, placeholder, decorative star and dialog selects", { skip: !chrome && "no Chromium" }, () => {
+  const row = (label, control) => `<div data-slot="form-item" role="group">${label}${control}</div>`;
+  const { snap } = capture(`<main>商机</main><div role="dialog"><h2>新建商机</h2><form>
+    ${row('<label for="n"><span>Name<span aria-hidden="true"> *</span></span></label>', '<input id="n" value="测试">')}
+    ${row('<label id="c"><span>Company<span aria-hidden="true"> *</span></span></label>', '<button type="button" role="combobox" aria-labelledby="c" class="data-placeholder:text-muted-foreground"><span class="text-muted-foreground">Search</span></button>')}
+    ${row('<label id="s"><span>Stage<span aria-hidden="true"> *</span></span></label>', '<button type="button" role="combobox" aria-labelledby="s"><span data-slot="select-value">Opportunity</span><span aria-hidden="true">v</span></button>')}
+    ${row("<label>Contacts</label>", '<input role="combobox" placeholder="Search">')}</form></div>`);
+  const by = Object.fromEntries(snap.fields.map((f) => [f.label, [f.value, f.required]]));
+  assert.deepEqual(by, { Name: ["测试", true], Company: ["", true], Stage: ["Opportunity", true], Contacts: ["", false] });
+  assert.deepEqual(snap.filters, []);
+});
+
+test("Element Plus select: the shown option is the value, the placeholder is not", { skip: !chrome && "no Chromium" }, () => {
+  const select = (inner) => `<div class="el-form-item is-required"><label class="el-form-item__label">阶段${inner.length % 97}</label><div class="el-select"><div class="el-select__wrapper">
+    <div class="el-select__selected-item el-select__input-wrapper"><input role="combobox" value=""></div>${inner}</div></div></div>`;
+  const { snap } = capture(`<main><form>${select('<div class="el-select__selected-item el-select__placeholder is-transparent"><span>请选择</span></div>')}
+    ${select('<div class="el-select__selected-item el-select__placeholder"><span>赢单</span></div>')}</form></main>`);
+  assert.deepEqual(snap.fields.map((f) => f.value), ["", "赢单"]);
+  assert.ok(snap.fields.every((f) => f.required));
+});

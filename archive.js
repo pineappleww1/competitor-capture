@@ -52,7 +52,10 @@ export async function createZip(files) {
       view.setUint32(start + 18, size, true);
       view.setUint16(start + 22, name.length, true);
     }
-    central.setUint16(4, 20, true);
+    // Made on Unix, regular file 0644. macOS and Linux "unzip" re-decode names of DOS-made archives and
+    // fail on Chinese paths even though the UTF-8 flag is set.
+    central.setUint16(4, 3 << 8 | 20, true);
+    central.setUint32(38, 0o100644 << 16 >>> 0, true);
     central.setUint32(42, offset, true);
     body.push(local.buffer, name, blob);
     directory.push(central.buffer, name);

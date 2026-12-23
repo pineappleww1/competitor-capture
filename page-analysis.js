@@ -269,6 +269,13 @@ export function organizePages(project) {
           p.changes.push({ ref: step.ref, ...changes });
         for (const f of changes?.fields ?? [])
           if (f.label && !f.from && f.to) evidence(p.tested, f.label + " = " + f.to, step.ref);
+        // Filled in before this click: on a page change they belong to the page being left.
+        const owner = crossStep && prev ? prev.p : p;
+        for (const f of changes?.entered ?? [])
+          if (f.label && f.to) {
+            evidence(owner.allValues, f.label + " = " + f.to, step.ref);
+            if (!f.from) evidence(owner.tested, f.label + " = " + f.to, step.ref);
+          }
         const shownFields = [...(step.snapshot?.fields ?? []), ...(step.snapshot?.dialog?.fields ?? [])];
         if (!prev || crossStep || kind === "跳转") entryValues = prev ? new Map() : null;
         if (prev && (crossStep || kind === "跳转"))

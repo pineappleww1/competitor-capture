@@ -14,7 +14,7 @@ export const STATE_NAMES = { normal: "常态", hover: "悬停", focus: "聚焦",
 export const PART_NAMES = { trigger: "触发框", panel: "面板", option: "选项", root: "整体", header: "表头", row: "行", cell: "单元格",
   item: "页码", tab: "页签", ink: "指示条", mask: "遮罩", title: "标题", footer: "底部", body: "内容", close: "关闭按钮", placeholder: "占位文字" };
 export const ACCENT_FROM = { "selected-text": "选中项文字色", "focus-border": "聚焦边框色", "primary-button": "主按钮底色",
-  "active-color": "激活态文字色", fallback: "兜底默认值", legacy: "旧版样本" };
+  "active-color": "激活态文字色", "theme-variable": "网页主题变量", fallback: "兜底默认值", legacy: "旧版样本" };
 
 const COLOR = /^(#[\da-f]{3,8}|transparent|currentcolor|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([\w\s.,%/+-]{1,80}\))$/i;
 const LENGTH = { height: [1, 2000], width: [1, 4000], minWidth: [0, 4000], maxHeight: [1, 4000], radius: [0, 10000],

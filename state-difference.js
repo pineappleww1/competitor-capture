@@ -106,10 +106,20 @@ export function crossPageChanges(changes) {
   return { ...rest, crossPage: true };
 }
 
+// Values typed or chosen since the last picture, read at the moment of the click. The click itself may
+// close the form (Save), so they never appear in the picture taken afterwards.
+function enteredValues(previous, before, seen = []) {
+  if (!previous || !before) return [];
+  return changedValues(previous, before, "fields", "value")
+    .filter(f => f.to && !seen.some(s => s.label === f.label && s.to === f.to));
+}
+
 export async function describeState(batch, after, previous, image, incomplete) {
   const before = batch.before;
   const navigated = differentPage(before.url, after.url);
   const changes = navigated ? {crossPage:true} : snapshotChanges(batch.previousSnapshot ?? before.snapshot, after.snapshot);
+  const entered = enteredValues(batch.previousSnapshot, before.snapshot, changes.fields);
+  if (entered.length) changes.entered = entered;
   const focused = after.snapshot?.focusedField;
   if (!navigated && focused && focused !== before.snapshot?.focusedField) changes.focusedField = focused;
   if (after.observedMessages?.length) {

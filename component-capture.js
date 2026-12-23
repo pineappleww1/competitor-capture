@@ -36,9 +36,10 @@ export async function saveSample(message,sender,screenshot) {
   if (!Array.isArray(bounds) || bounds.length !== 4 ||
     !bounds.every(n => Number.isFinite(n) && n >= 0 && n <= 1) || bounds[0]>=bounds[2] || bounds[1]>=bounds[3]) throw new Error("采集区域无效。");
   const item = {id:crypto.randomUUID(),origin:new URL(sender.url).origin,at:new Date().toISOString(),...cleanSampleFields(message.sample)};
-  const shot = await screenshot(sender.tab,sender.url);
+  const shot = await screenshot(sender.tab,sender.url,false,false,true);
+  if (!shot) throw new Error("截图时已不在这个网页，或网址变了。请留在原网页再点一次保存。");
   const [check] = await chrome.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},func:() => globalThis.verifyResearchSample?.() === true});
-  if (!shot || !check?.result) throw new Error("组件或活动页面已改变，请重新点选。");
+  if (!check?.result) throw new Error("组件在截图时变了（位置或文字不同），请重新点选。");
   const bitmap = await createImageBitmap(shot.image);
   let crop;
   try {

@@ -253,7 +253,11 @@
     const fieldName = field && clean(globalThis.competitorSnapshot.fieldLabel(field));
     const candidates = [text(option), pointer?.label, triggerLabel(trigger), text(control ?? original),
       ...Array.from(atPoint.childNodes).filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>clean(n.textContent))];
-    let label = candidates.find(short);
+    // Names of real controls may be longer than loose page text, which is mostly record data.
+    const named = value => value && value.length <= 40 && value.split(/\s+/).length < 6 && !/\d{12,}/.test(value);
+    const picked = text(option);
+    let label = option && picked && !/\d{12,}/.test(picked) ? picked
+      : candidates.find(short) || [text(control)].find(named);
     let action;
     if (date && /\d/.test(text(date))) {
       const value = [date.title,date.getAttribute("aria-label"),text(date)].find(short);
@@ -261,7 +265,7 @@
     }
     if (!action && field && short(fieldName)) label = fieldName + (trigger || field.tagName === "SELECT" ? "（下拉）" : "（输入框）");
     if (!label) label = text(region?.querySelector("h1,h2,[role=heading]")) || (region?.matches("nav,aside") ? "导航区" : "页面");
-    action = clean(action || "点击 " + label, 30);
+    action = clean(action || "点击 " + label, option ? 60 : 44);
     const id = `${performance.timeOrigin}-${++serial}`;
     const before = pointer?.before ?? view();
     previousMenu = pending?.menu ? { id: pending.id, label: pending.menu, ended: pointer?.at ?? Date.now() } : null;

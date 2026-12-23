@@ -56,9 +56,12 @@ const errorText = error => /[a-zA-Z]{3}/.test(error?.message ?? "")
   ? "截图失败，请回到原网页并重新打开插件授权，或使用快捷键手动补拍。"
   : error?.message || "截图失败，请重试。";
 
-async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immediate = false) {
+// allowLoading: a slow third-party resource keeps a usable page "loading" for many seconds. Only for callers that
+// check the document and the component themselves after the picture (saving a sample).
+async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immediate = false, allowLoading = false) {
+  const moved = now => now?.id !== tab.id || now.url !== expectedUrl || (!allowLoading && now.status === "loading");
   const current = await activeTab(tab.windowId);
-  if (current?.id !== tab.id || current.url !== expectedUrl || current.status === "loading") return null;
+  if (moved(current)) return null;
   // Recheck the quota after each wait: an early dropdown frame may reserve a slot.
   for (;;) {
     const oldest = reserveNext ? captureAttempts.at(-1) : captureAttempts.length === 2 ? captureAttempts[0] : null;
@@ -67,7 +70,7 @@ async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immed
     if (immediate) return null;
     await new Promise(resolve => setTimeout(resolve, wait));
     const active = await activeTab(tab.windowId);
-    if (active?.id !== tab.id || active.url !== expectedUrl || active.status === "loading") return null;
+    if (moved(active)) return null;
   }
   if (captureAttempts.length === 2) captureAttempts.shift();
   captureAttempts.push(performance.now());
@@ -75,7 +78,7 @@ async function screenshot(tab, expectedUrl = tab.url, reserveNext = false, immed
   const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
   const capturedAt = Date.now();
   const after = await activeTab(tab.windowId);
-  if (after?.id !== tab.id || after.url !== expectedUrl || after.status === "loading") return null;
+  if (moved(after)) return null;
 
   return {
     startedAt:Date.parse(at), capturedAt, image: await (await fetch(dataUrl)).blob(),

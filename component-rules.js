@@ -89,5 +89,19 @@
     return [leaf("selected-text", parts?.option?.selected?.color), leaf("focus-border", parts?.trigger?.focus?.border), primary].filter(Boolean);
   }
 
-  root.researchRules = { primaryButton, accentCandidates,  parseColor, isChromatic, tint, pickAccent, mergeOptions, rankValues, strength };
+  // The library's own theme variable, for pages where nothing on screen shows the main colour.
+  function themeColor(doc) {
+    const view = doc.defaultView || globalThis;
+    for (const el of [doc.documentElement, doc.body]) {
+      const cs = el && view.getComputedStyle(el);
+      for (const name of ["--el-color-primary", "--ant-color-primary", "--td-brand-color", "--arco-primary-6", "--primary-6", "--arcoblue-6", "--mui-palette-primary-main"]) {
+        const raw = cs?.getPropertyValue(name).trim();
+        const value = raw && /^\d+\s*,\s*\d+\s*,\s*\d+$/.test(raw) ? `rgb(${raw})` : raw;
+        if (value && parseColor(value)) return { from: "theme-variable", value, evidence: "网页主题变量 " + name };
+      }
+    }
+    return null;
+  }
+
+  root.researchRules = { themeColor, primaryButton, accentCandidates,  parseColor, isChromatic, tint, pickAccent, mergeOptions, rankValues, strength };
 })();

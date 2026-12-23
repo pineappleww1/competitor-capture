@@ -3,12 +3,17 @@
 (() => {
   globalThis.stopResearchPicker?.();
   const R = globalThis.researchRules;
-  const MENU = ".ant-select-dropdown,.el-select-dropdown,.ivu-select-dropdown,[role=listbox]";
-  const ITEM = ".ant-select-item-option,.ant-select-dropdown-menu-item,.el-select-dropdown__item,.ivu-select-item,[role=option],li";
-  const ACTIVE = ".ant-select-item-option-active,.ant-select-dropdown-menu-item-active,.el-select-dropdown__item.hover,.ivu-select-item-focus";
-  const SELECTED = ".ant-select-item-option-selected,.ant-select-dropdown-menu-item-selected,.el-select-dropdown__item.selected,.el-select-dropdown__item.is-selected,.ivu-select-item-selected,[aria-selected=true]";
-  const DISABLED = ".ant-select-item-option-disabled,.ant-select-dropdown-menu-item-disabled,.el-select-dropdown__item.is-disabled,.ivu-select-item-disabled,[aria-disabled=true]";
-  const SELECT = ".ant-select,.el-select,.ivu-select,select";
+  // The element that draws the frame of a closed select.
+  const FRAME = ".ant-select-selector,.ant-select-selection,.el-select__wrapper,.el-input__wrapper,.ivu-select-selection,.t-input";
+  // Same for inputs: the bare <input> inside usually has neither border nor background.
+  const INPUT_FRAME = ".ant-input-affix-wrapper,.ant-input-number,.el-input__wrapper,.t-input,.arco-input-inner-wrapper";
+  const MENU = ".ant-select-dropdown,.el-select-dropdown,.ivu-select-dropdown,.t-select__dropdown,[role=listbox]";
+  const ITEM = ".ant-select-item-option,.ant-select-dropdown-menu-item,.el-select-dropdown__item,.ivu-select-item,.t-select-option,[role=option],li";
+  const ACTIVE = ".ant-select-item-option-active,.ant-select-dropdown-menu-item-active,.el-select-dropdown__item.hover,.el-select-dropdown__item.is-hovering,.ivu-select-item-focus,.t-select-option__hover";
+  const SELECTED = ".ant-select-item-option-selected,.ant-select-dropdown-menu-item-selected,.el-select-dropdown__item.selected,.el-select-dropdown__item.is-selected,.ivu-select-item-selected,.t-select-option.t-is-selected,[aria-selected=true]";
+  const DISABLED = ".ant-select-item-option-disabled,.ant-select-dropdown-menu-item-disabled,.el-select-dropdown__item.is-disabled,.ivu-select-item-disabled,.t-select-option.t-is-disabled,[aria-disabled=true]";
+  const PLACEHOLDER = ".ant-select-selection-placeholder,.ant-select-placeholder,.el-select__placeholder.is-transparent,.ivu-select-placeholder";
+  const SELECT = ".ant-select,.el-select,.ivu-select,.t-select,select";
   const KINDS = [
     ["pagination", ".ant-pagination,.el-pagination,.ivu-page"],
     ["tabs", ".ant-tabs-nav,.el-tabs__header,.ivu-tabs-bar,[role=tablist]"],
@@ -50,7 +55,7 @@
 
   const controller = new AbortController();
   const signal = controller.signal;
-  let picked = null, timer, stable = "", since = 0, saving = false, hoverSnap = null, blockUntilClick = false;
+  let picked = null, timer, stable = "", since = 0, saving = false, hoverSnap = null, blockUntilClick = false, failure = "";
   const idle = "把鼠标移到要采集的组件上并点击；下拉框请直接点开。Esc 退出";
   note.textContent = idle;
 
@@ -65,13 +70,16 @@
   const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   const wait = ms => new Promise(r => setTimeout(r, ms));
   // Wait for CSS transitions (Ant Design fades backgrounds over 0.3s) so a state is read at its final value.
-  const settle = async el => {
+  const longest = el => {
     const cs = getComputedStyle(el);
     const secs = list => list.split(",").map(v => parseFloat(v) * (v.trim().endsWith("ms") ? 0.001 : 1) || 0);
     const d = secs(cs.transitionDuration), dl = secs(cs.transitionDelay);
-    const longest = Math.max(0, ...d.map((v, i) => v + (dl[i % dl.length] || 0)));
+    return Math.min(750, 1000 * Math.max(0, ...d.map((v, i) => v + (dl[i % dl.length] || 0))));
+  };
+  const settle = async el => {
+    const ms = longest(el);
     await frames();
-    if (longest) await wait(Math.min(800, longest * 1000 + 50));
+    if (ms) await wait(ms + 50);
   };
   const selectorOf = el => {
     if (!el?.tagName) return "";
@@ -82,13 +90,16 @@
   const pxBox = (cs, side) => box4(...["Top", "Right", "Bottom", "Left"].map(s => (Math.round(parseFloat(cs[side + s]) * 100) / 100 || 0) + "px"));
   const leaf = (value, evidence) => value === undefined || value === null || value === "" ? undefined : { value, source: "measured", evidence };
 
+  // Element Plus and others draw a 1px border as an inset ring of box-shadow.
+  const RING = /^((?:rgba?|oklch|oklab|lab|lch|color|hsla?)\([^()]*\)) 0px 0px 0px (\d+(?:\.\d+)?)px inset$/;
+  const ringOf = cs => parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 ? null : RING.exec(cs.boxShadow);
   const READERS = {
     background: cs => cs.backgroundColor,
     color: cs => cs.color,
-    border: cs => parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 ? (parseFloat(cs.borderTopWidth) > 0 ? cs.borderTopColor : cs.borderBottomColor) : undefined,
-    borderWidth: cs => parseFloat(cs.borderTopWidth),
+    border: cs => parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 ? (parseFloat(cs.borderTopWidth) > 0 ? cs.borderTopColor : cs.borderBottomColor) : ringOf(cs)?.[1],
+    borderWidth: cs => parseFloat(ringOf(cs)?.[2] ?? cs.borderTopWidth),
     radius: cs => parseFloat(cs.borderTopLeftRadius),
-    shadow: cs => cs.boxShadow,
+    shadow: cs => ringOf(cs) ? "none" : cs.boxShadow,
     padding: cs => pxBox(cs, "padding"),
     fontSize: cs => parseFloat(cs.fontSize),
     lineHeight: cs => cs.lineHeight === "normal" ? undefined : parseFloat(cs.lineHeight),
@@ -97,6 +108,14 @@
     maxHeight: cs => cs.maxHeight === "none" ? undefined : parseFloat(cs.maxHeight),
     gap: cs => cs.columnGap === "normal" ? undefined : parseFloat(cs.columnGap)
   };
+  // Same, with a running transition cut short, so the value is the one it was heading for.
+  function readFinal(el, props, note) {
+    const had = el.hasAttribute("style"), transition = [el.style.getPropertyValue("transition"), el.style.getPropertyPriority("transition")];
+    el.style.setProperty("transition", "none", "important");
+    const out = read(el, props, note);
+    restoreTransition(el, transition, had);
+    return out;
+  }
   // Read props from one element; every value is tagged as measured with the element as evidence.
   function read(el, props, note = "") {
     if (!el) return {};
@@ -112,17 +131,21 @@
       else value = READERS[prop]?.(cs);
       const l = leaf(value, evidence);
       if (l) out[prop] = l;
+      if (l && prop === "border" && ringOf(cs)) { l.ring = true; l.evidence += " · 用内阴影画的边框"; }
     }
     return out;
   }
   function placeholderColor(el) {
-    const ph = el.querySelector?.(".ant-select-selection-placeholder,.el-input__inner::placeholder");
+    const ph = el.querySelector?.(PLACEHOLDER);
     if (ph) return getComputedStyle(ph).color;
     const input = el.matches?.("input,textarea") ? el : el.querySelector?.("input,textarea");
     return input ? getComputedStyle(input, "::placeholder").color : undefined;
   }
 
-  // Stylesheet rules for pseudo-class states (:hover/:focus/...): strip the pseudo class and test the element.
+  // Values of :hover / :focus / :disabled without touching the control: the page's own rules that mention the
+  // state are copied next to themselves with the pseudo class swapped for a marker attribute, the marker is set for
+  // one synchronous read, and everything is removed again. The browser does the cascade, so shorthands, variables,
+  // specificity, layers and nesting all count exactly as they do on the page.
   let stateRuleCache;
   const splitSelectors = text => {
     const out = []; let depth = 0, cur = "";
@@ -135,51 +158,94 @@
   function stateRules() {
     if (stateRuleCache) return stateRuleCache;
     stateRuleCache = [];
-    const walk = list => {
-      for (const rule of list) {
+    const walk = parent => {
+      for (const rule of parent.cssRules) {
         if (rule.selectorText) {
-          if (/:(hover|focus|focus-visible|focus-within|active|disabled)\b/.test(rule.selectorText)) stateRuleCache.push(rule);
-        } else if (rule.cssRules) {
+          if (/(?<!\\):(hover|focus|focus-visible|focus-within)(?![\w-])/.test(rule.cssText)) stateRuleCache.push({ rule, parent });
+        } else if (rule.styleSheet) { try { walk(rule.styleSheet); } catch { /* cross-origin import */ } }
+        else if (rule.cssRules && !/keyframes/i.test(rule.constructor.name)) {
           if (rule.media && !matchMedia(rule.media.mediaText).matches) continue;
-          walk(rule.cssRules);
+          walk(rule);
         }
       }
     };
-    for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* cross-origin sheet */ } }
+    for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) {
+      if (sheet.disabled || (sheet.media?.mediaText && !matchMedia(sheet.media.mediaText).matches)) continue;
+      try { walk(sheet); } catch { /* cross-origin sheet */ }
+    }
     return stateRuleCache;
   }
-  const CSS_NAMES = { background: "background-color", color: "color", border: "border-top-color", shadow: "box-shadow" };
-  function resolveValue(el, cssName, value) {
-    if (!/var\(|currentcolor|inherit/i.test(value)) return value;
-    const host = el.parentElement || document.body;
-    const probe = document.createElement("i");
-    probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;width:0;height:0";
-    probe.style.setProperty(cssName, value);
-    host.append(probe);
-    const out = getComputedStyle(probe).getPropertyValue(cssName);
-    probe.remove();
-    return out;
-  }
+  const DECLARED = { background: /(?:^|[;{\s])background(?:-color)?\s*:/, color: /(?:^|[;{\s])color\s*:/,
+    border: /(?:^|[;{\s])border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-color)?\s*:/, shadow: /(?:^|[;{\s])box-shadow\s*:/ };
+  const MARK = "data-research-state";
   function ruleState(el, pseudo, props) {
     const out = {};
     if (!el) return out;
-    const marker = new RegExp(":" + pseudo + "(?![\\w-])", "g");
-    for (const rule of stateRules()) {
-      for (const part of splitSelectors(rule.selectorText)) {
-        if (!part.match(marker)) continue;
-        const base = part.replace(marker, "").replace(/:not\(\s*\)/g, "").trim();
-        if (!base || /^[\s>+~*]*$/.test(base) || /(^|[\s>+~])$/.test(base)) continue;
-        let hit = false;
-        try { hit = el.matches(base); } catch { hit = false; }
-        if (!hit) continue;
-        for (const prop of props) {
-          const css = CSS_NAMES[prop];
-          const raw = css && rule.style.getPropertyValue(css);
-          if (raw) out[prop] = { value: resolveValue(el, css, raw.trim()), source: "measured", evidence: "样式规则 " + part.trim().slice(0, 140) };
-        }
+    // A control that is really disabled for one read: no event fires and the value is restored at once.
+    if (pseudo === "disabled") {
+      if (!("disabled" in el) || el.disabled) return out;
+      const transition = [el.style.getPropertyValue("transition"), el.style.getPropertyPriority("transition")], had = el.hasAttribute("style");
+      el.style.setProperty("transition", "none", "important");
+      const before = read(el, props);
+      let after;
+      try { el.disabled = true; after = read(el, props, "临时禁用后读取"); } finally {
+        el.disabled = false;
+        void getComputedStyle(el).color;
+        restoreTransition(el, transition, had);
       }
+      return props.some(p => before[p]?.value !== after[p]?.value) ? after : out;
+    }
+    const swap = new RegExp("(?<!\\\\):" + pseudo + "(?![\\w-])", "g");
+    // :hover and :focus-within hold for the ancestors too; :focus only for the element itself.
+    const marked = [];
+    for (let n = el; n && n !== document.documentElement; n = pseudo === "focus" ? null : n.parentElement) marked.push(n);
+    const transition = [el.style.getPropertyValue("transition"), el.style.getPropertyPriority("transition")], had = el.hasAttribute("style");
+    el.style.setProperty("transition", "none", "important");
+    void getComputedStyle(el).color;
+    const added = [];
+    try {
+      for (const n of marked) n.setAttribute(MARK, "");
+      for (const { rule, parent } of stateRules()) {
+        const text = rule.cssText;
+        if (!text.match(swap)) continue;
+        const selector = rule.selectorText.replace(swap, "[" + MARK + "]");
+        let hit = false;
+        try { hit = selector !== rule.selectorText && el.matches(selector) || rule.cssRules?.length > 0 && Boolean(el.closest(selector)); } catch { hit = false; }
+        if (!hit) continue;
+        const index = [...parent.cssRules].indexOf(rule);
+        if (index < 0) continue;
+        try {
+          parent.insertRule(text.replace(swap, "[" + MARK + "]"), index + 1);
+          const part = splitSelectors(rule.selectorText).find(p => p.match(swap) && el.matches(p.replace(swap, "[" + MARK + "]"))) || rule.selectorText;
+          added.push({ parent, copy: parent.cssRules[index + 1], text, part: part.trim().slice(0, 140) });
+        } catch { /* rule cannot be copied */ }
+      }
+      const wanted = props.filter(p => added.some(a => DECLARED[p]?.test(a.text)));
+      // Shadow-drawn borders: a rule that sets box-shadow sets the border colour as well.
+      if (props.includes("border") && !wanted.includes("border") && read(el, ["border"]).border?.ring && added.some(a => DECLARED.shadow.test(a.text))) wanted.push("border");
+      Object.assign(out, read(el, wanted));
+      // Take the copies away one by one: the one whose removal changes a value is the rule that set it.
+      const open = new Set(wanted.filter(p => out[p]));
+      for (const item of added) {
+        const at = [...item.parent.cssRules].indexOf(item.copy);
+        if (at >= 0) item.parent.deleteRule(at);
+        item.gone = true;
+        if (!open.size) continue;
+        const now = read(el, [...open]);
+        for (const p of [...open]) if (now[p]?.value !== out[p].value) { out[p].evidence = "样式规则 " + item.part; open.delete(p); }
+      }
+      for (const p of open) out[p].evidence = "样式规则 " + (added.findLast(a => DECLARED[p]?.test(a.text))?.part || added.at(-1).part);
+    } finally {
+      for (const item of added) if (!item.gone) { const at = [...item.parent.cssRules].indexOf(item.copy); if (at >= 0) item.parent.deleteRule(at); }
+      for (const n of marked) n.removeAttribute(MARK);
+      void getComputedStyle(el).color;
+      restoreTransition(el, transition, had);
     }
     return out;
+  }
+  function restoreTransition(el, [value, priority], had) {
+    if (value) el.style.setProperty("transition", value, priority); else el.style.removeProperty("transition");
+    if (!had && !el.getAttribute("style")) el.removeAttribute("style");
   }
   const merge = (...objects) => Object.assign({}, ...objects.filter(Boolean));
   const baseClasses = el => [...el.classList].filter(c => !/-(active|selected|focused|open|disabled|hover|checked|loading)$|^is-|\d{3,}|^css-/.test(c));
@@ -193,10 +259,27 @@
 
   // Normal-state snapshot taken when the picker starts, before the pointer touches any control.
   const normalSnap = new WeakMap();
+  let snapped = 0;
   const SNAP_PROPS = ["border", "shadow", "background", "color"];
-  for (const el of document.querySelectorAll(".ant-select-selector,.ant-input,.ant-input-affix-wrapper,.ant-btn,.el-input__wrapper,.el-input__inner,.el-button,input,textarea,button")) {
-    if (normalSnap.size > 600) break;
-    if (visible(el)) normalSnap.set(el, read(el, SNAP_PROPS, "点选前的常态"));
+  for (const el of document.querySelectorAll(".ant-select-selector,.ant-input,.ant-input-affix-wrapper,.ant-btn,.el-input__wrapper,.el-select__wrapper,.t-input,.el-input__inner,.el-button,input,textarea,button")) {
+    if (snapped > 600) break;
+    if (visible(el) && ++snapped) normalSnap.set(el, read(el, SNAP_PROPS, "点选前的常态"));
+  }
+
+  // Hover as really seen: kept once the pointer has rested on a control longer than its transition.
+  const settledHover = new WeakMap();
+  const pickProps = (from, props) => Object.fromEntries(props.filter(p => from[p]).map(p => [p, from[p]]));
+  let resting = null;
+  function rest(hit) {
+    const el = hit && ["button", "input", "tag", "select"].includes(hit.kind) ? hit.kind === "select" ? hit.el.querySelector(FRAME) || hit.el : hit.el : null;
+    if (el !== resting?.el) resting = el && { el, since: performance.now(), wait: longest(el) + 80 };
+  }
+  // Read at once (the transition is cut short), then again after the rest: some libraries add a hover class by script.
+  function readRest(now = false) {
+    if (!resting || (now ? settledHover.has(resting.el) : performance.now() - resting.since < resting.wait)) return;
+    const { el } = resting;
+    if (el.isConnected && el.matches(":hover") && !el.matches(":active,:focus,:focus-within,.ant-select-open,.is-focused,.is-focus") && !el.closest(".ant-select-open"))
+      settledHover.set(el, readFinal(el, SNAP_PROPS, "鼠标停在上面时"));
   }
 
   // ---- Classification ------------------------------------------------------
@@ -211,6 +294,7 @@
     let pick = found[0];
     for (const f of found.slice(1)) if (f.el.contains(pick.el) && (ABSORB[f.kind]?.includes(pick.kind) || f.kind === "select")) pick = f;
     if (pick.kind === "input" && select && select.contains(pick.el)) pick = { kind: "select", el: select };
+    if (pick.kind === "input") pick.el = pick.el.closest(INPUT_FRAME) || pick.el.querySelector(INPUT_FRAME) || pick.el;
     if (pick.kind === "modal") pick.el = pick.el.querySelector(".ant-modal-content") || pick.el.closest(".ant-modal-content") || pick.el;
     if (pick.kind === "tabs") pick.el = pick.el.closest(".ant-tabs,.el-tabs,.ivu-tabs") || pick.el;
     return pick;
@@ -229,7 +313,7 @@
     const input = control.matches("[role=combobox]") ? control : control.querySelector("[role=combobox],input");
     const ids = [input, control].filter(Boolean).flatMap(n => [n.getAttribute("aria-controls"), n.getAttribute("aria-owns")]).filter(Boolean);
     const linked = ids.map(id => document.getElementById(id)).find(Boolean);
-    let menu = linked?.closest(".ant-select-dropdown,.el-select-dropdown,.ivu-select-dropdown") || linked;
+    let menu = linked?.closest(".ant-select-dropdown,.el-select-dropdown,.ivu-select-dropdown,.t-select__dropdown") || linked;
     if (!visible(menu)) {
       const rect = control.getBoundingClientRect();
       menu = [...document.querySelectorAll(MENU)].filter(visible).find(el => {
@@ -267,7 +351,7 @@
     const items = native ? [...control.options] : menuItems(menu);
     const options = items.map(native ? (o => mask(o.textContent.trim())) : itemText).filter(Boolean);
     if (!options.length) return null;
-    const box = control.querySelector(".ant-select-selector,.ant-select-selection,.el-input__wrapper,.ivu-select-selection") || control;
+    const box = control.querySelector(FRAME) || control;
     const bounds = clip([box.getBoundingClientRect(), (native ? box : menu).getBoundingClientRect()]);
     if (!bounds) return null;
     return { kind: "select", label: labelFor(control, input) || "下拉选择", options, bounds, control, box, menu, input, native, items };
@@ -320,41 +404,59 @@
     }
   }
 
+  // The painted panel: Element Plus and TDesign put background and shadow on a wrapper around the list.
+  function surface(menu) {
+    const r = menu.getBoundingClientRect();
+    for (let el = menu, i = 0; el && el !== document.body && i < 5; el = el.parentElement, i++) {
+      const b = el.getBoundingClientRect(), cs = getComputedStyle(el);
+      if (Math.abs(b.width - r.width) > 24 || b.height - r.height > 160) break;
+      if ((R.parseColor(cs.backgroundColor)?.a ?? 1) > 0 || cs.boxShadow !== "none") return el;
+    }
+    const inner = [...menu.querySelectorAll("*")].slice(0, 6).find(el => getComputedStyle(el).boxShadow !== "none");
+    return inner || menu;
+  }
+
   async function selectTokens(view) {
     const { control, box, menu, native } = view;
     const parts = { trigger: {}, panel: {}, option: {} };
     const triggerProps = ["height", "width", "radius", "fontSize", "padding", "background", "color", "fontFamily", "borderWidth"];
     const open = native ? false : true;
     parts.trigger.normal = read(box, triggerProps, open ? "展开时读取的尺寸" : "");
-    const placeholderEl = control.querySelector(".ant-select-selection-placeholder");
+    const placeholderEl = control.querySelector(PLACEHOLDER);
     const p = placeholderEl ? read(placeholderEl, ["color"], "占位文字").color : leaf(placeholderColor(box), selectorOf(box) + " ::placeholder");
     if (p) parts.trigger.normal.placeholder = p;
-    const arrow = control.querySelector(".ant-select-arrow,.el-select__caret,.ivu-select-arrow");
+    const arrow = control.querySelector(".ant-select-arrow,.el-select__caret,.ivu-select-arrow,.t-fake-arrow");
     if (arrow) parts.trigger.normal.arrow = read(arrow, ["color"], "箭头").color;
     // Normal border/shadow: snapshot from before the click, else another idle select on the page, else a stylesheet-free fallback.
     const snap = normalSnap.get(box);
-    const idlePeer = control.classList.contains("ant-select") ? [...document.querySelectorAll(".ant-select:not(.ant-select-focused):not(.ant-select-disabled):not(.ant-select-open)")].find(x => x !== control && visible(x)) : null;
-    const idleBox = idlePeer?.querySelector(".ant-select-selector");
+    const idlePeer = control.matches(".el-select,.t-select") ? [...document.querySelectorAll(control.matches(".el-select") ? ".el-select" : ".t-select")].find(x => x !== control && visible(x) && !x.querySelector(".is-focused,.is-focus,.is-disabled,.t-is-focused,.t-is-disabled")) : control.classList.contains("ant-select") ? [...document.querySelectorAll(".ant-select:not(.ant-select-focused):not(.ant-select-disabled):not(.ant-select-open)")].find(x => x !== control && visible(x)) : null;
+    const idleBox = idlePeer?.querySelector(FRAME);
     const normalState = snap ? { border: snap.border, shadow: snap.shadow } : idleBox ? read(idleBox, ["border", "shadow"], "页面上另一个未聚焦的下拉框") : {};
     Object.assign(parts.trigger.normal, Object.fromEntries(Object.entries(normalState).filter(([, v]) => v)));
-    if (hoverSnap?.box === box) parts.trigger.hover = { border: hoverSnap.border, shadow: hoverSnap.shadow };
-    else parts.trigger.hover = ruleState(box, "hover", ["border", "shadow"]);
+    parts.trigger.hover = hoverSnap?.box === box ? { border: hoverSnap.border, shadow: hoverSnap.shadow }
+      : settledHover.get(box) ? pickProps(settledHover.get(box), ["border", "shadow"]) : ruleState(box, "hover", ["border", "shadow"]);
     if (open) {
       parts.trigger.focus = read(box, ["border", "shadow"], "展开时（聚焦）");
       // Ant Design greys the shown value while the panel is open.
       const shown = control.querySelector(".ant-select-selection-item");
       if (shown) parts.trigger.active = read(shown, ["color"], "展开时显示的已选值");
     }
-    const disabledPeer = document.querySelector(".ant-select-disabled .ant-select-selector,.el-select .is-disabled .el-input__wrapper,select:disabled");
+    const disabledPeer = document.querySelector(".ant-select-disabled .ant-select-selector,.el-select .is-disabled .el-input__wrapper,.el-select__wrapper.is-disabled,.t-select .t-is-disabled,select:disabled");
     if (disabledPeer) parts.trigger.disabled = read(disabledPeer, ["background", "color", "border"], "页面上的禁用下拉框");
     if (native) return { parts, accent: R.pickAccent(accentCandidates(null, parts)) };
 
     // Panel
-    parts.panel.normal = read(menu, ["background", "radius", "shadow", "padding", "width"], "下拉面板");
+    const face = surface(menu);
+    parts.panel.normal = read(face, ["background", "radius", "shadow", "padding", "width", "border", "borderWidth"], "下拉面板");
+    if (/^0px$/.test(parts.panel.normal.padding.value)) {
+      // The space above and below the options often belongs to the list inside the panel.
+      const list = menuItems(menu)[0]?.parentElement;
+      if (list && list !== face && face.contains(list)) parts.panel.normal.padding = read(list, ["padding"], "选项列表").padding;
+    }
     const holder = scroller(menu) || menu.querySelector(".rc-virtual-list-holder");
     const maxHeight = holder ? read(holder, ["maxHeight"], "滚动区").maxHeight : read(menu, ["maxHeight"]).maxHeight;
     if (maxHeight) parts.panel.normal.maxHeight = maxHeight;
-    const a = box.getBoundingClientRect(), b = menu.getBoundingClientRect();
+    const a = box.getBoundingClientRect(), b = face.getBoundingClientRect();
     parts.panel.normal.offset = leaf(Math.round((b.top >= a.bottom ? b.top - a.bottom : a.top - b.bottom) * 100) / 100, "面板与触发框的距离");
 
     // Options
@@ -390,7 +492,7 @@
 
   const primaryButton = () => R.primaryButton(document, visible, selectorOf);
   // A3 order (selected option text, focused border, primary button) lives in component-rules.js so it is unit-tested.
-  const accentCandidates = (view, parts) => R.accentCandidates(parts, primaryButton());
+  const accentCandidates = (view, parts) => [...R.accentCandidates(parts, primaryButton()), R.themeColor(document)];
 
   // ---- Other kinds ----------------------------------------------------------
   const BOX = ["height", "width", "padding", "radius", "background", "color", "border", "borderWidth", "shadow", "fontSize", "lineHeight", "fontWeight", "fontFamily"];
@@ -399,7 +501,7 @@
     const snap = normalSnap.get(el);
     // The pointer has just been over the element: prefer the snapshot taken before any interaction.
     states.normal = merge(read(el, BOX), snap);
-    const hover = ruleState(el, "hover", ["background", "color", "border", "shadow"]);
+    const hover = settledHover.get(el) || ruleState(el, "hover", ["background", "color", "border", "shadow"]);
     if (Object.keys(hover).length) states.hover = hover;
     const focus = merge(ruleState(el, "focus", ["border", "shadow", "background"]), ruleState(el, "focus-within", ["border", "shadow"]));
     if (Object.keys(focus).length) states.focus = focus;
@@ -546,6 +648,7 @@
     if (kind === "button" && view.variant === "primary") accentCand.push({ from: "primary-button", value: parts.root.normal.background?.value, evidence: selectorOf(el) });
     const primary = primaryButton();
     if (primary) accentCand.push(primary);
+    accentCand.push(R.themeColor(document));
     return { parts, accent: R.pickAccent(accentCand) };
   }
 
@@ -570,19 +673,25 @@
   document.addEventListener("pointermove", e => {
     if (saving || ours(e)) return;
     cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(() => showGlass(picked?.kind === "select" && inspectSelect(picked.el) ? null : classify(e.target)));
+    raf = requestAnimationFrame(() => {
+      const hit = classify(e.target);
+      rest(hit);
+      readRest(true);
+      showGlass(picked?.kind === "select" && inspectSelect(picked.el) ? null : hit);
+    });
   }, { capture: true, signal });
 
   function choose(target) {
     const hit = classify(target);
     if (!hit) return false;
     picked = hit;
+    failure = "";
     stable = "";
     save.disabled = true;
     if (hit.kind === "select") {
-      const box = hit.el.querySelector(".ant-select-selector,.el-input__wrapper,.ivu-select-selection") || hit.el;
+      const box = hit.el.querySelector(FRAME) || hit.el;
       // The pointer is over the control and it is not focused yet: this is the hover state.
-      if (!hit.el.matches(".ant-select-focused,.ant-select-open,.is-focus")) hoverSnap = { box, ...read(box, ["border", "shadow"], "点开前鼠标悬停时") };
+      if (!hit.el.matches(".ant-select-focused,.ant-select-open,.is-focus")) hoverSnap = { box, ...readFinal(box, ["border", "shadow"], "点开前鼠标悬停时") };
       return false;
     }
     return true;
@@ -603,11 +712,15 @@
   }
   timer = setInterval(() => {
     if (saving) return;
+    readRest();
     const view = inspect();
     const next = light(view);
     if (next !== stable) { stable = next; since = performance.now(); }
     save.disabled = !view || performance.now() - since < 240;
-    if (!picked) note.textContent = idle;
+    panel.style.background = failure ? "#9b3d30" : "#183d33";
+    // Stays until the next pick or save, otherwise the live status would replace it within 100ms.
+    if (failure) note.textContent = "没有保存：" + failure;
+    else if (!picked) note.textContent = idle;
     else if (!view) note.textContent = picked.kind === "select" ? "点开要采集的下拉框" : "所选元素已不可见，请重新点选";
     else note.textContent = KIND_NAMES[view.kind] + " · " + view.label + (view.options ? " · " + view.options.length + " 项可见" : "");
   }, 100);
@@ -635,7 +748,7 @@
       const t = await selectTokens(view);
       const after = inspect();
       if (!after) return null;
-      const placeholder = words(view.control.querySelector(".ant-select-selection-placeholder")) || view.input?.placeholder || "";
+      const placeholder = words(view.control.querySelector(PLACEHOLDER)) || view.input?.placeholder || "";
       return { sample: { kind: "select", label: view.label, options: all.options, placeholder: mask(placeholder).slice(0, 120),
         disabledOptions: all.disabled,
         selected: all.selected,
@@ -650,6 +763,7 @@
   }
 
   async function capture() {
+    failure = "";
     saving = true;
     save.disabled = true;
     glass.style.display = "none";
@@ -665,7 +779,7 @@
     } catch (err) {
       saving = false;
       bar.style.visibility = "visible";
-      note.textContent = err.message;
+      failure = err?.message || "采集失败，请重新点选。";
       stable = "";
     }
   }

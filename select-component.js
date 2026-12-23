@@ -59,6 +59,8 @@
       "--p-bg": pick("panel", "normal", "background", "#ffffff"),
       "--p-r": px(pick("panel", "normal", "radius", flat.radius ?? 4)),
       "--p-sh": pick("panel", "normal", "shadow", "0 3px 6px -4px rgba(0,0,0,.12), 0 6px 16px 0 rgba(0,0,0,.08), 0 9px 28px 8px rgba(0,0,0,.05)"),
+      "--p-b": pick("panel", "normal", "border", "transparent"),
+      "--p-bw": px(get("panel", "normal", "border") ? pick("panel", "normal", "borderWidth", 0) : 0),
       "--p-pad": pick("panel", "normal", "padding", "4px 0px"),
       "--p-max": px(pick("panel", "normal", "maxHeight", 256)),
       "--o-h": px(pick("option", "normal", "height", 32)),
@@ -93,7 +95,7 @@
 .value.empty{color:var(--ph)}
 .arrow{flex:none;width:12px;height:12px;color:var(--arrow);transition:transform .2s}
 .trigger[aria-expanded=true] .value:not(.empty){color:var(--c-open)}
-.panel{position:fixed;z-index:2147483000;margin:0;padding:var(--p-pad);background:var(--p-bg);border-radius:var(--p-r);
+.panel{position:fixed;z-index:2147483000;margin:0;padding:var(--p-pad);background:var(--p-bg);border:var(--p-bw) solid var(--p-b);border-radius:var(--p-r);
   box-shadow:var(--p-sh);font-family:var(--font)}
 .panel[hidden]{display:none}
 .list{max-height:var(--p-max);overflow:auto;overscroll-behavior:contain;outline:none}

@@ -234,3 +234,36 @@ test("8 · the archive root carries the reader guide, the analysis guide, two te
     (await import("../db.js")).changes.close();
   }
 });
+
+test("values typed just before Save are test values of the form page, though Save leaves it", async () => {
+  const field = (label, value) => ({ label, type: "text", value, required: true });
+  const snap = (name, stage) => ({ rules: 2, fields: [field("商机名称", name), field("阶段", stage)], filters: [], tables: [] });
+  const list = { rules: 2, fields: [], filters: [], tables: [] };
+  const view = (url, snapshot) => ({ url, title: "", heading: "", layers: [], snapshot });
+  const saved = await describeState({ actions: ["点击 保存"], previousSnapshot: snap("", "初步接洽"), before: view(host + "/new", snap("测试商机", "赢单")) },
+    view(host + "/list", list), null, null, false);
+  assert.deepEqual(saved.changes.entered, [{ label: "商机名称", from: "", to: "测试商机" }, { label: "阶段", from: "初步接洽", to: "赢单" }]);
+  const step = (n, url, snapshot, extra) => ({ ref: "M001-F001-S00" + n, kind: "auto", url: host + url, action: "点击 新建", result: "", snapshot, ...extra });
+  const data = organizePages({ modules: [{ name: "商机", flows: [{ name: "新建", id: "f", steps: [step(1, "/list", list), step(2, "/new", snap("", "初步接洽")),
+    step(3, "/list", list, { action: "点击 保存", changes: saved.changes })] }] }] });
+  const form = data.pages.find((p) => p.key.endsWith("/new")).snapshot, other = data.pages.find((p) => p.key.endsWith("/list")).snapshot;
+  assert.deepEqual(form.testValues.map((v) => v.value), ["商机名称 = 测试商机"]);
+  assert.ok(form.otherValues.some((v) => v.value === "阶段 = 赢单"));
+  assert.ok(form.defaultValues.some((v) => v.value === "阶段 = 初步接洽"));
+  assert.deepEqual(other.testValues, []);
+});
+
+test("the ZIP unpacks with the system unzip, Chinese paths included", { skip: process.platform === "win32" && "no unzip" }, async () => {
+  const { createZip } = await import("../archive.js");
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync, writeFileSync, statSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "zip-"));
+  try {
+    writeFileSync(join(dir, "a.zip"), Buffer.from(await (await createZip([{ path: "页面包/P01/page.md", data: "内容" }, { path: "读我.md", data: "读我" }])).arrayBuffer()));
+    for (const LC_ALL of ["C", "zh_CN.UTF-8"]) execFileSync("unzip", ["-oq", "a.zip"], { cwd: dir, env: { ...process.env, LC_ALL }, stdio: "pipe" });
+    assert.equal(readFileSync(join(dir, "页面包/P01/page.md"), "utf8"), "内容");
+    assert.equal(statSync(join(dir, "读我.md")).mode & 0o777, 0o644);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
